@@ -121,7 +121,7 @@ describe('接線守門', () => {
   })
   it('overlay 圖層回報含 menu(否則遊戲前景時視窗可能被閒置隱藏)', () => {
     expect(app).toContain('menu: floatMenuOpen.value, map: mapCheckItem.value !== null }, overlayLayers)')
-    expect(read('main/src/windowing/overlay-idle.ts')).toContain("'quick', 'menu', 'stash', 'timer', 'map'] as const")
+    expect(read('main/src/windowing/overlay-idle.ts')).toContain("'quick', 'menu', 'stash', 'timer', 'map', 'guide'] as const")
     expect(read('ipc/types.ts')).toMatch(/menu\?: boolean/)
   })
   it('選單:書籤目前遊戲貼上(source menu)、另一代複製;速查表只在 Electron 視窗選檔', () => {
@@ -235,9 +235,11 @@ describe('2026-10-15 A 版(指令面板)接線守門', () => {
     // 呼叫了 → 開選單就上網抓 poe.ninja,第 30.8 步閒置降耗失效
     expect(m).not.toContain('queuePricesFetch')
     expect(m).not.toMatch(/\.load\(/)
-    expect(m).toContain('marketRateOf(ninja.snapshot.value')
+    const rp = read('renderer/src/web/overlay/use-rate-pair.ts') + read('renderer/src/web/overlay/RatePicker.vue')
+    expect(rp).not.toMatch(/queuePricesFetch|refresh|\.load\(/)
+    expect(m).toContain('useRatePairs()')
     expect(m).toContain("import PriceSparkline from '@/web/ui/PriceSparkline.vue'")
-    expect(m).toContain('currencyIcon(config.game')
+    expect(rp).toContain('currencyIcon(game.value')
   })
   it('限流點不嵌 RateLimiterState(彈出框往上會出畫面);429 倒數與 App.vue 共用同一份', () => {
     expect(m).not.toMatch(/import [^\n]*RateLimiterState|<rate-limiter-state|<RateLimiterState/)

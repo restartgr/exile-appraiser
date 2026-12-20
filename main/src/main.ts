@@ -1,11 +1,13 @@
 // ⚠ 必須是第一個 import:uiohook-napi 被任何模組載入之前,原生模組路徑過長時改從短路徑載入(uiohook-prebuild.ts)
 import { uiohookPrebuildResult } from './uiohook-prebuild-init'
-import { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, net, powerMonitor, protocol, screen, shell, Tray, type BrowserWindowConstructorOptions, type WebContents } from 'electron'
+import { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, net, powerMonitor, protocol, safeStorage, screen, shell, Tray, type BrowserWindowConstructorOptions, type WebContents } from 'electron'
 import { describeStartError, uiohookGate } from './uiohook-gate'
 import { uIOhook, UiohookKey } from 'uiohook-napi'
 import { StashScroll } from './stash-scroll'
 import { CtrlWatcher } from './ctrl-watch'
+import { HotkeyPriority } from './hotkey-priority'
 import { OVERLAY_WINDOW_OPTS } from 'electron-overlay-window'
+import { overlayBorderOpts } from './windowing/overlay-bounds'
 import fs from 'node:fs/promises'
 import fsSync from 'node:fs'
 import path from 'node:path'
@@ -14,6 +16,7 @@ import { format } from 'node:util'
 import type { ClientLogStatus, ConfigChangedEvent, GameId, HostConfigForMain, HostFetchInit, HotkeyRegistration, ItemTextEvent, PerfState, RegexPasteResult, RuneshapeUiState, SettingsTabId, TrackAreaOpts, WindowMode } from '@ipc/types'
 import { abortHostFetch, abortKeyOf, hostFetch, installCookiePatch } from './http'
 import { Shortcuts, normalizeHotkey } from './Shortcuts'
+import { Poe2GameConfig, poe2ConfigPaths } from './game-config'
 import { nextScanPaused, stashHotkeyAction } from './shortcut-actions'
 import { RegexPaster, regexToastMessage } from './regex-paste'
 import { scanConfigKey } from './scan-config'
@@ -46,6 +49,10 @@ import {
   reminderMessage, type ReminderAction, type ReminderButton, type ReminderMessage, type ReminderTarget
 } from './update-reminder'
 import { APP_USER_MODEL_ID, createDesktopShortcut } from './desktop-shortcut'
+import { FilterSyncService } from './filter-sync/service'
+import { filterSyncBaseFrom } from './filter-sync/core'
+import { filterSyncToast } from './filter-sync/notice'
+import { filterSyncFetch } from './http'
 import { DEFAULT_SCAN_INTERVAL_MS, RuneshapeScan } from './ocr/runeshape-scan'
 import { StashScan } from './ocr/stash-scan'
 import { DEFAULT_CLIENT_LOGS, GameLogWatcher, resolveClientLogPath } from './game-log'
@@ -349,6 +356,7 @@ function createWindow (mode: WindowMode): BrowserWindow {
     ? new BrowserWindow({
       icon: iconPath(),
       ...OVERLAY_WINDOW_OPTS,
+      ...overlayBorderOpts(process.platform),
       width: 800,
       height: 600,
       title: 'ExileAppraiser',
@@ -744,9 +752,12 @@ function initialTrayLang (): TrayLang {
   try {
     const cfg = JSON.parse(fsSync.readFileSync(CONFIG_PATH(), 'utf8')) as { uiLanguage?: string, language?: string }
     const v = cfg.uiLanguage ?? cfg.language
-    if (v === 'en' || v === 'cmn-Hant') return v
+    if (v === 'en' || v === 'cmn-Hant' || v === 'cmn-Hans') return v
   } catch {}
-  return /^zh/i.test(app.getLocale()) ? 'cmn-Hant' : 'en'
+  // 與 renderer `systemUiLanguage` 相同:簡中系統語系(zh-CN / zh-SG / zh-Hans)新裝預設簡中,其他中文繁中
+  const locale = app.getLocale()
+  if (/^zh-(cn|sg|hans)\b/i.test(locale)) return 'cmn-Hans'
+  return /^zh/i.test(locale) ? 'cmn-Hant' : 'en'
 }
 
 let trayLang: TrayLang | null = null
@@ -882,6 +893,9 @@ if (!skipStartup) app.whenReady().then(() => {
     const b = poeWindow?.bounds
     return b && b.width > 0 && b.height > 0 ? { x: b.x, y: b.y, width: b.width, height: b.height } : null
   }
+  // 查價熱鍵優先:處理期間三個掃描不擷取 / 不 OCR(同步工作會卡住熱鍵回呼與剪貼簿;hotkey-priority.ts)。shortcuts 在下方建立
+  const hotkeyPriority = new HotkeyPriority({ reading: () => shortcuts.clipboard.isPolling })
+  const hotkeyHold = () => hotkeyPriority.held()
   const scanEnv = () => ({ overlay: windowMode === 'overlay', gameActive: Boolean(poeWindow?.isActive), bounds: gameBounds() })
   /** code review 第 B 批:提示畫在遊戲所在螢幕的工作區;沒有遊戲視窗(視窗模式 / 還沒 attach)→ 主螢幕 */
   const gameToastArea = (): WorkArea => {
@@ -931,6 +945,7 @@ if (!skipStartup) app.whenReady().then(() => {
       intervalMs: hostCfg?.revealIntervalMs ?? DEFAULT_SCAN_INTERVAL_MS
     }),
     env: scanEnv,
+    hotkeyHold,
     ocrBusy: () => runeshapeScan.busy,
     capture: scanCapture,
     locateOcr: sharedLocateOcr,
@@ -953,6 +968,7 @@ if (!skipStartup) app.whenReady().then(() => {
       intervalMs: hostCfg?.runeshapeIntervalMs ?? DEFAULT_SCAN_INTERVAL_MS
     }),
     env: scanEnv,
+    hotkeyHold,
     textLang: ocrTextLang,
     ocrBusy: () => revealScan.busy,
     capture: scanCapture,
@@ -988,6 +1004,7 @@ if (!skipStartup) app.whenReady().then(() => {
     // 熱鍵顯示模式:按了熱鍵卻連續幾次沒偵測到倉庫 → 已停止偵測,提示一次
     onArmMiss: () => { presentToast(stashArmMissToastMessage(toastLang(hostCfg?.uiLanguage)), gameToastArea()) },
     env: scanEnv,
+    hotkeyHold,
     capture: scanCapture,
     // overlay screenshot 全黑鎖存(全螢幕獨占)期間不擷取(否則每 tick 走 getSources 卡 main 300–480 ms)
     captureBlackMs: () => clientCapture.blackLatchRemainingMs(),
@@ -1025,10 +1042,12 @@ if (!skipStartup) app.whenReady().then(() => {
     overlay,
     poeWindow,
     areaTracker,
+    gameConfig: new Poe2GameConfig(poe2ConfigPaths(process.platform, name => app.getPath(name))),
     // 第五輪 30.4:熱鍵查價讀剪貼簿前,被閒置隱藏的 overlay 先顯示(renderer 隱藏期間收不到視窗位置更新)
     beforeItemCopy: () => { overlayIdle?.wake('熱鍵查價') },
     onItem: (e: ItemTextEvent) => {
       send('item-text', e)
+      hotkeyPriority.noteItem()
       // 2026-11-09:poedb 熱鍵只開網頁,不叫出查價視窗。
       // 使用者要求瀏覽器到前景:Windows 只讓「前景程式」開的視窗搶到前景 → 先讓 overlay 取得焦點(熱鍵剛按下,允許),
       // 之後 renderer 送 open-external 時由我們這個前景程式開瀏覽器。視窗模式沒有 overlay,維持原狀。
@@ -1087,7 +1106,9 @@ if (!skipStartup) app.whenReady().then(() => {
     // 第 33 步:書籤個別熱鍵 → renderer 算出搜尋字串後呼叫 `regex-paste`(遊戲本來就在前景,不搶焦點、不顯示 overlay)
     onRegexBookmark: (e) => { send('regex-bookmark-run', e) },
     // 2026-11-09:計時器熱鍵(遊戲本來就在前景,不搶焦點;overlay 閒置隱藏由 renderer 圖層回報喚醒)
-    onTimer: (action) => { send('timer-action', action) }
+    onTimer: (action) => { send('timer-action', action) },
+    // 2026-12-06 章節助手熱鍵
+    onGuide: (action) => { send('guide-action', action) }
   })
   // uiohook 掛鉤不在啟動時開:只在 WidgetAreaTracker 追蹤查價面板期間開(uiohook-gate.ts;送鍵不需要掛鉤)。
   // 例外(第 15 步):倉庫頁籤捲動開著時,遊戲在前景期間也持有一份(要收 wheel 事件);關著時維持上述行為。
@@ -1095,6 +1116,7 @@ if (!skipStartup) app.whenReady().then(() => {
   // 第五輪 30.1(使用者裁定):再縮小為「遊戲前景 + 按住 Ctrl」才持有;Ctrl 由常駐 PowerShell 輪詢 GetAsyncKeyState 偵測(ctrl-watch.ts,
   // 只在遊戲前景 + 功能開著時輪詢,不裝掛鉤);輪詢器用不了(沒有 PowerShell 等)→ 退回前景期間一直持有
   const ctrlWatch = windowMode === 'overlay' && poeWindow ? new CtrlWatcher() : undefined
+  ctrlWatch?.onState((s) => { hotkeyPriority.setCtrl(s) })
   app.on('will-quit', () => { ctrlWatch?.dispose() })
   const stashScroll = windowMode === 'overlay' && poeWindow
     ? new StashScroll({
@@ -1299,6 +1321,31 @@ if (!skipStartup) app.whenReady().then(() => {
   // 原子寫入同 regex_state(.tmp → rename,依序排隊;失敗時刪掉 .tmp)。
   const DUST_UI_PATH = () => path.join(app.getPath('userData'), 'dust_ui.json')
   let dustSaveChain: Promise<void> = Promise.resolve()
+  // 王戰收益(2026-12-09,移植 PobTools):手動價格 / 機率 / 擊殺時間 / 排序
+  const BOSS_UI_PATH = () => path.join(app.getPath('userData'), 'boss_profit_ui.json')
+  let bossSaveChain: Promise<void> = Promise.resolve()
+  // 輿圖策略(2026-12-09,移植 PobTools,不含收益):專案檔與介面記憶,各自一條寫入鏈
+  const ATLAS_BUILDS_PATH = () => path.join(app.getPath('userData'), 'atlas_build_poe1.json')
+  const ATLAS_UI_PATH = () => path.join(app.getPath('userData'), 'atlas_ui.json')
+  const atlasSaveChains = new Map<string, Promise<void>>()
+  const atlasSave = (file: string, contents: string): Promise<void> => {
+    const run = async () => {
+      if (typeof contents !== 'string') throw new Error('atlas save: contents 不是字串')
+      const tmp = file + '.tmp'
+      await fs.mkdir(path.dirname(file), { recursive: true })
+      try {
+        await fs.writeFile(tmp, contents, 'utf8')
+        await fs.rename(tmp, file)
+      } catch (e) {
+        await fs.rm(tmp, { force: true })
+        throw e
+      }
+    }
+    const prev = atlasSaveChains.get(file) ?? Promise.resolve()
+    const next = prev.then(run, run)
+    atlasSaveChains.set(file, next.catch(() => {}))
+    return next
+  }
   // poe.ninja 價格表快取(core/src/ninja/cache.ts 的快照 JSON):userData/cache/ninja/<game>_<league>.json。
   // 原子寫入(每次寫各自的 .tmp 再 rename,依序排隊);啟動時清掉 30 天以上沒動過的檔(同 PobTools PruneNinjaCache)。
   const NINJA_DIR = () => path.join(app.getPath('userData'), 'cache', 'ninja')
@@ -1459,6 +1506,10 @@ if (!skipStartup) app.whenReady().then(() => {
       console.log(`[speedrun] 進入區域 ${e.area}(等級 ${e.level})`)
       send('game-area', e)
     },
+    onLevel: (e) => {
+      console.log(`[guide] 升級:${e.name}(${e.cls})等級 ${e.level}`)
+      send('game-level', e)
+    },
     log: (m) => { console.log(m) }
   })
   let clientLogStatus: ClientLogStatus = { path: null, reason: 'off' }
@@ -1486,7 +1537,9 @@ if (!skipStartup) app.whenReady().then(() => {
   const syncGameLog = (refreshExes = false): void => {
     gameLogQueue = gameLogQueue.then(async () => {
       const cfg = hostCfg
-      const want = windowMode === 'overlay' && cfg != null && cfg.timerDisplay !== 'off' && cfg.speedrunAutoLog === true
+      // 計時器自動開始 / 分段,或 2026-12-06 章節助手(PoE1 / PoE2)
+      const want = windowMode === 'overlay' && cfg != null &&
+        ((cfg.timerDisplay !== 'off' && cfg.speedrunAutoLog === true) || cfg.campaignGuide === true)
       if (!want || !cfg) {
         clientLogStatus = { path: null, reason: 'off' }
         await gameLog.setTarget(null)
@@ -1531,7 +1584,7 @@ if (!skipStartup) app.whenReady().then(() => {
       runeshapeScan.poke()
       stashScan.poke()
     }
-    if (cfg.uiLanguage === 'en' || cfg.uiLanguage === 'cmn-Hant') rebuildTrayMenu(cfg.uiLanguage)
+    if (cfg.uiLanguage === 'en' || cfg.uiLanguage === 'cmn-Hant' || cfg.uiLanguage === 'cmn-Hans') rebuildTrayMenu(cfg.uiLanguage)
     // 先套用 autoUpdate 再做第一次檢查(舊 renderer / 缺欄位 → 預設開)
     updater.setAutoUpdate(cfg.autoUpdate !== false)
     // 第 34 步:更新提醒開關 / 略過的版號(舊 renderer / 缺欄位 = 開、沒有略過);Electron 視窗的設定到了才解除擋住(預覽啟動一律擋)
@@ -1743,8 +1796,47 @@ if (!skipStartup) app.whenReady().then(() => {
     return names
   }
 
+  // ---- 2026-12-15 過濾器同步(分支開發中;規格 FilterBlade docs/ea-sync.md、本 repo docs/filter-sync.md) ----
+  // 沒配對不發任何請求;檢查時機 = 啟動、遊戲視窗附著(overlay 模式)、每 6 小時、立即檢查(scheduler.ts)。只提示重新載入,不送按鍵。
+  const filterSync = new FilterSyncService({
+    baseUrl: filterSyncBaseFrom(process.argv, app.isPackaged),
+    dataDir: path.join(app.getPath('userData'), 'filter-sync'),
+    documentsDir: app.getPath('documents'),
+    fetch: filterSyncFetch,
+    crypt: {
+      available: () => safeStorage.isEncryptionAvailable(),
+      encrypt: (plain) => safeStorage.encryptString(plain),
+      decrypt: (data) => safeStorage.decryptString(data)
+    },
+    notify: (n) => { presentToast(filterSyncToast(toastLang(hostCfg?.uiLanguage), n), gameToastArea()) },
+    onChange: (v) => { send('filter-sync-state', v) }
+  })
+  void filterSync.load().then(() => { filterSync.scheduler.onStartup() }, (e) => { console.warn('[filter-sync] 載入失敗', e) })
+  poeWindow?.onAttach(() => { filterSync.scheduler.onGameStart() })
+  const pickFilterFolder = async (): Promise<string | null> => {
+    const opts = { title: 'Path of Exile 過濾器資料夾', properties: ['openDirectory' as const] }
+    const res = win && !win.isDestroyed() ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+    return res.canceled || !res.filePaths.length ? null : res.filePaths[0]
+  }
+
   // ---- 所有 IPC handler 的登錄表(ipcMain 與瀏覽器預覽共用;見 host-handlers.ts) ----
   const table: HandlerTable = {
+    // 過濾器同步:會寫遊戲資料夾 / 存憑證 → 預覽端一律不開放;事件 filter-sync-state 不進 PREVIEW_EVENTS
+    'filter-sync-get': { kind: 'invoke', preview: false, fn: () => filterSync.view() },
+    'filter-sync-pair': { kind: 'invoke', preview: false, fn: (_c: HandlerCtx, code: unknown) => filterSync.pair(typeof code === 'string' ? code : '') },
+    'filter-sync-check': { kind: 'invoke', preview: false, fn: () => filterSync.checkNow() },
+    'filter-sync-unlink': { kind: 'invoke', preview: false, fn: () => filterSync.unlink() },
+    'filter-sync-restore': { kind: 'invoke', preview: false, fn: (_c: HandlerCtx, id: unknown) => filterSync.restore(typeof id === 'string' ? id : '') },
+    'filter-sync-resolve': { kind: 'invoke', preview: false, fn: (_c: HandlerCtx, overwrite: unknown) => filterSync.resolveConflict(overwrite === true) },
+    'filter-sync-pick-folder': {
+      kind: 'invoke',
+      preview: false,
+      fn: async (_c: HandlerCtx, reset: unknown) => {
+        if (reset === true) return await filterSync.setFolder(null)
+        const dir = await pickFilterFolder()
+        return dir == null ? { ok: true, view: await filterSync.view() } : await filterSync.setFolder(dir)
+      }
+    },
     'app-version': { kind: 'sync', fn: () => app.getVersion() },
     'window-mode': { kind: 'sync', fn: () => windowMode },
     'focus-game': { kind: 'send', fn: () => { overlay?.assertGameActive() } },
@@ -1779,13 +1871,16 @@ if (!skipStartup) app.whenReady().then(() => {
     },
     'regex-state-save': {
       kind: 'invoke',
-      fn: (_ctx, contents: string) => {
+      fn: (ctx, contents: string) => {
         const run = async () => {
           const file = REGEX_STATE_PATH()
           const tmp = file + '.tmp'
           await fs.mkdir(path.dirname(file), { recursive: true })
           await fs.writeFile(tmp, contents, 'utf8')
           await fs.rename(tmp, file)
+          // 2026-12-19:遊戲內視窗 ↔ 瀏覽器設定頁同步(原本只寫檔,另一端要重開才看得到、下次存檔還會蓋掉)
+          const ev: ConfigChangedEvent = { contents, source: ctx.source === 'preview' ? `preview:${ctx.clientId ?? ''}` : 'electron' }
+          send('regex-state-changed', ev)
         }
         const next = regexSaveChain.then(run, run)
         regexSaveChain = next.catch(() => {})
@@ -1819,6 +1914,47 @@ if (!skipStartup) app.whenReady().then(() => {
         return next
       }
     },
+    'boss-profit-ui-load': {
+      kind: 'invoke',
+      fn: async () => {
+        try { return await fs.readFile(BOSS_UI_PATH(), 'utf8') } catch { return null }
+      }
+    },
+    'boss-profit-ui-save': {
+      kind: 'invoke',
+      fn: (_ctx, contents: string) => {
+        const run = async () => {
+          if (typeof contents !== 'string') throw new Error('boss-profit-ui-save: contents 不是字串')
+          const file = BOSS_UI_PATH()
+          const tmp = file + '.tmp'
+          await fs.mkdir(path.dirname(file), { recursive: true })
+          try {
+            await fs.writeFile(tmp, contents, 'utf8')
+            await fs.rename(tmp, file)
+          } catch (e) {
+            await fs.rm(tmp, { force: true })
+            throw e
+          }
+        }
+        const next = bossSaveChain.then(run, run)
+        bossSaveChain = next.catch(() => {})
+        return next
+      }
+    },
+    'atlas-builds-load': {
+      kind: 'invoke',
+      fn: async () => {
+        try { return await fs.readFile(ATLAS_BUILDS_PATH(), 'utf8') } catch { return null }
+      }
+    },
+    'atlas-builds-save': { kind: 'invoke', fn: (_ctx, contents: string) => atlasSave(ATLAS_BUILDS_PATH(), contents) },
+    'atlas-ui-load': {
+      kind: 'invoke',
+      fn: async () => {
+        try { return await fs.readFile(ATLAS_UI_PATH(), 'utf8') } catch { return null }
+      }
+    },
+    'atlas-ui-save': { kind: 'invoke', fn: (_ctx, contents: string) => atlasSave(ATLAS_UI_PATH(), contents) },
     'ninja-cache-load': {
       kind: 'invoke',
       fn: async (_ctx, game: string, league: string) => {

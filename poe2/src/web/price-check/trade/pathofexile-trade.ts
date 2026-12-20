@@ -19,6 +19,7 @@ import {
 } from "./common";
 import type { TradeContext } from "@exile-appraiser/core/games/adapter";
 import { tradeApiBase } from "@exile-appraiser/core/realm";
+import { tradeListError } from "@exile-appraiser/core/http"; // exile-appraiser: GitHub issue #97
 import { STAT_BY_REF, CLIENT_STRINGS as _$ } from "@/assets/data";
 import { RateLimiter } from "./RateLimiter";
 import { ModifierType } from "@/parser/modifiers";
@@ -46,6 +47,7 @@ export const CATEGORY_TO_TRADE_ID = new Map([
   [ItemCategory.Claw, "weapon.claw"],
   [ItemCategory.Dagger, "weapon.dagger"],
   [ItemCategory.FishingRod, "weapon.rod"],
+  [ItemCategory.Trap, "weapon.trap"], // exile-appraiser: 1.0.0.2 陷阱
   [ItemCategory.Flask, "flask"],
   [ItemCategory.Gloves, "armour.gloves"],
   [ItemCategory.Helmet, "armour.helmet"],
@@ -566,6 +568,31 @@ export interface PricingResult {
   displayItem?: DisplayItem;
   inDemand?: boolean;
   gone?: boolean;
+}
+
+/**
+ * exile-appraiser(2026-12-18,GitHub issue #153):一條詞綴有好幾個交易站 id(多半是局部 / 全域兩個 stat,
+ * 例 `# to Armour (Local)` 與 `# to Armour`)時上游各開一個 count 群組;匿名查詢啟用中的 count 群組三組以上
+ * 就回 400「Query is too complex」(實測:多 id 三組被拒、兩組可以;兩組多 id + 一組空詞綴 count 也被拒,
+ * 換成 not 群組就可以 → 交易站算的是全部啟用中的 count 群組;沒勾的不算)。
+ * 達到門檻、而且至少有兩組多 id 群組可併時,把啟用中的多 id 群組併成一組、min = 組數(同 PoE1 #48 的併組);
+ * 其他 count 群組(空詞綴等)不動。代價:一件物品同時中同一條的兩個 id 時算兩條,條件比原本寬鬆(總比整個查不到好)。
+ */
+export const COUNT_GROUP_LIMIT = 3;
+export function mergeMultiIdGroups(
+  stats: TradeRequest["query"]["stats"],
+  groups: TradeRequest["query"]["stats"],
+) {
+  const live = groups.filter((g) => !g.disabled);
+  const counts = stats.filter((g) => g.type === "count" && !g.disabled).length;
+  if (counts < COUNT_GROUP_LIMIT || live.length < 2) return;
+  for (const g of live) stats.splice(stats.indexOf(g), 1);
+  stats.push({
+    type: "count",
+    value: { min: live.length },
+    disabled: false,
+    filters: live.flatMap((g) => g.filters),
+  });
 }
 
 export function createTradeRequest(
@@ -1197,6 +1224,7 @@ export function createTradeRequest(
   // }
 
   const qAnd = query.stats[0];
+  const multiIdGroups: TradeRequest["query"]["stats"] = []; // exile-appraiser: #153 併組用
   for (const stat of stats) {
     if (stat.statRef === "Only affects Passives in # Ring") {
       // The ring size is an *option* stat, so the filter carries `option`, not
@@ -1234,17 +1262,23 @@ export function createTradeRequest(
       continue;
     }
 
+    // exile-appraiser(2026-12-11):沒有交易站 id 的篩選列(見 create-stat-filters.ts hasTradeIds)不送
+    if (!stat.tradeId.length) continue;
     if (stat.tradeId.length === 1) {
       qAnd.filters.push(tradeIdToQuery(stat.tradeId[0], stat));
     } else {
-      query.stats.push({
-        type: "count",
+      const group = {
+        type: "count" as const,
         value: { min: 1 },
         disabled: stat.disabled,
         filters: stat.tradeId.map((id) => tradeIdToQuery(id, stat)),
-      });
+      };
+      multiIdGroups.push(group);
+      query.stats.push(group);
     }
   }
+  // exile-appraiser: 啟用中的 count 群組三組以上時併掉多 id 群組(GitHub issue #153,見 mergeMultiIdGroups)
+  mergeMultiIdGroups(query.stats, multiIdGroups);
 
   // exile-appraiser: 2026-10-16 機制選擇(mechanism-toggle.ts):勾選中、模式一般、來源本身是破裂 / 工藝 / 褻瀆的列,
   // 該機制的 ids 合併成一個 not 群組(只排除來源本身的機制;符文 / 一般隨機不排除);已被勾選列直接送出的 id 不放。
@@ -1336,6 +1370,9 @@ export async function requestTradeResultList(
     if (_data.error) {
       throw new Error(_data.error.message);
     } else {
+      // exile-appraiser: GitHub issue #97 —— 沒有 error 也沒有 result 清單時說清楚
+      const bad = tradeListError("search", response.status, _data);
+      if (bad) throw bad;
       data = _data;
     }
 
@@ -1376,6 +1413,8 @@ export async function requestResults(
     if (_data.error) {
       throw new Error(_data.error.message);
     } else {
+      const bad = tradeListError("fetch", response.status, _data); // exile-appraiser: GitHub issue #97
+      if (bad) throw bad;
       data = _data.result.filter((res) => res != null);
     }
 

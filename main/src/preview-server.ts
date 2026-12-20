@@ -43,6 +43,12 @@ export const HOST_METHOD_CHANNELS: Readonly<Record<string, string>> = {
   regexStateSave: 'regex-state-save',
   dustUiLoad: 'dust-ui-load',
   dustUiSave: 'dust-ui-save',
+  bossProfitUiLoad: 'boss-profit-ui-load',
+  bossProfitUiSave: 'boss-profit-ui-save',
+  atlasBuildsLoad: 'atlas-builds-load',
+  atlasBuildsSave: 'atlas-builds-save',
+  atlasUiLoad: 'atlas-ui-load',
+  atlasUiSave: 'atlas-ui-save',
   ninjaCacheLoad: 'ninja-cache-load',
   ninjaCacheSave: 'ninja-cache-save',
   updateHostConfig: 'host-config',
@@ -70,6 +76,7 @@ export const HOST_EVENT_METHODS: Readonly<Record<string, string>> = {
   onOpenSettings: 'open-settings',
   onUpdaterState: 'updater-state',
   onConfigChanged: 'config-changed',
+  onRegexStateChanged: 'regex-state-changed',
   // 褻瀆自動辨識:事件不在 PREVIEW_EVENTS,預覽端永遠收不到(只訂閱不報錯)
   onRevealScanResult: 'reveal-scan-result',
   // WP-S2:框選熱鍵事件同樣只給 overlay
@@ -243,7 +250,7 @@ export function bootScript (opts: { prefix: string, version: string, methodChann
   return `(function(){var C=${json};
 var cid=(Math.random().toString(36).slice(2)+Date.now().toString(36)).replace(/[^a-z0-9]/g,'').slice(0,40);
 var seq=0,pending={},subs={},es=null,lostT=null,lost=false,autoOpened=false;
-var TABS=['general','game','hotkeys','startup','price-check','stash','chat','recognition','timer','regex','dust','track','log','about','stash-chat'];
+var TABS=['general','game','hotkeys','startup','price-check','stash','chat','recognition','timer','guide','regex','dust','boss','atlas','track','filter','log','about','stash-chat'];
 var m=/(?:^|[#&])tab=([a-z-]+)/.exec(location.hash||'');var tab=m&&TABS.indexOf(m[1])>=0?m[1]:'general';
 function emit(n,d){var a=subs[n];if(!a)return;a.slice().forEach(function(cb){try{cb(d)}catch(e){console.error(e)}})}
 function banner(on){try{var id='host-preview-lost',el=document.getElementById(id);
@@ -255,7 +262,7 @@ function failAll(msg){var p=pending;pending={};Object.keys(p).forEach(function(k
 function connect(){es=new EventSource(C.P+'~events?cid='+cid);
 es.onmessage=function(e){var x;try{x=JSON.parse(e.data)}catch(_){return}
 if(x.id!=null){var p=pending[x.id];if(!p)return;delete pending[x.id];if(x.error)p.reject(new Error(x.error.message||'error'));else p.resolve(x.result);return}
-if(x.event){if(x.event==='config-changed'&&x.data&&x.data.source==='preview:'+cid)return;emit(x.event,x.data)}};
+if(x.event){if((x.event==='config-changed'||x.event==='regex-state-changed')&&x.data&&x.data.source==='preview:'+cid)return;emit(x.event,x.data)}};
 es.onopen=function(){if(lostT){clearTimeout(lostT);lostT=null}if(lost){lost=false;banner(false);emit('host.reconnected');try{window.dispatchEvent(new CustomEvent('host.reconnected'))}catch(_){}}};
 es.onerror=function(){if(!lostT&&!lost){lostT=setTimeout(function(){lostT=null;lost=true;banner(true);failAll('host.disconnected');emit('host.disconnected');try{window.dispatchEvent(new CustomEvent('host.disconnected'))}catch(_){}},4000)}}}
 function call(method,args){return new Promise(function(resolve,reject){var id=cid+':'+(++seq);pending[id]={resolve:resolve,reject:reject};

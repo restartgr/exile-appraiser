@@ -321,6 +321,8 @@ describe("matchLine 與舊實作相同(含分數、候選順序、物件身分)"
   const check = (texts: string[]) => {
     let fuzzy = 0;
     for (const t of texts) {
+      // 行首只剩正負號的行 2026-12-13 起刻意不同(補回 `#` 再比,issue #121;測試在 ocr-number-missing.test.ts)
+      if (/^[+-](?!\d)/.test(normalizeOcrText(t))) continue;
       const want = oldMatchLine(t);
       sameLineMatch(matchLine(t, data), want);
       sameLineMatch(matchLine(t, data), want); // 第二次走快取
@@ -361,7 +363,8 @@ describe("符文塑形 lookup 與舊實作相同(含相似度、候選順序、�
     });
   const check = (names: string[], maps = runeMaps) => {
     let fuzzy = 0;
-    for (const name of names)
+    // 2026-12-19 起易混字 / 尾端筆畫另有折疊比對(match.test.ts),這裡只比其餘名稱
+    for (const name of names.filter((n) => !/[咼局畐彖冢家虚頀聓粢]|[刁戈乂飞一丿丁]{1,2}$/.test(n)))
       for (const map of maps) {
         const want = oldLookup(map, name);
         sameLookup(lookupRuneName(map, name), want);

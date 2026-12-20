@@ -2,7 +2,7 @@
  * 設定視窗左選單的分頁表與舊分頁 id 的映射(純函式;`renderer/test/settings-ia.test.ts` 測)。
  * 2026-11-18 重整(方案 B,設計稿 https://claude.ai/artifact/KApC4XJhMQFnm1dHotpecK):左選單分三組 ——
  * 「設定」一般 / 遊戲與視窗 / 熱鍵 / 啟動與更新、「功能」查價 / 倉庫 / 聊天指令 / 自動辨識(只 PoE2)/ 計時器、
- * 「工具」正則 / 拆粉排行 / 物價追蹤(2026-12-02)/ 記錄與效能 / 關於。一個功能的設定集中在一頁;全域熱鍵仍只在熱鍵總表編輯。
+ * 「工具」正則 / 拆粉排行 / 王戰收益 / 輿圖策略(2026-12-09,只 PoE1)/ 物價追蹤(2026-12-02)/ 記錄與效能 / 關於。一個功能的設定集中在一頁;全域熱鍵仍只在熱鍵總表編輯。
  * - 舊值:`stash-chat`(倉庫與聊天,第 39 步 ~ 2026-11-18)→ `stash`;第 39 步前的 `chat` 現在就是「聊天指令」頁。
  * - `poe2Only` 分頁在 PoE1 → `fallback`(自動辨識 → 倉庫:PoE1 的倉庫價格 OCR 設定在倉庫頁)。
  * 相對路徑匯入(renderer vitest 不載別名)。
@@ -22,10 +22,14 @@ export interface SettingsTabDef {
   icon: string
   /** 只在 PoE2 出現在選單 */
   poe2Only?: boolean
+  /** 只在 PoE1 出現在選單(2026-12-06 章節助手) */
+  poe1Only?: boolean
   /** 目前遊戲看不到時改顯示的分頁(預設 `game`) */
   fallback?: SettingsTabId
   /** 內容區不捲動、子元素撐滿(表格 / 清單自己虛擬捲動) */
   fill?: boolean
+  /** 測試中的功能:選單與頁首標「Beta」(2026-12-07 章節助手先以 beta 合併) */
+  beta?: boolean
 }
 
 export const SETTINGS_TABS: readonly SettingsTabDef[] = [
@@ -38,9 +42,14 @@ export const SETTINGS_TABS: readonly SettingsTabDef[] = [
   { id: 'chat', key: 'ppz.tab_chat', lead: 'ppz.tab_lead.chat', group: 'features', icon: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z' },
   { id: 'recognition', key: 'ppz.tab_recognition', lead: 'ppz.tab_lead.recognition', group: 'features', poe2Only: true, fallback: 'stash', icon: 'M3 7V5a2 2 0 0 1 2-2h2 M17 3h2a2 2 0 0 1 2 2v2 M21 17v2a2 2 0 0 1-2 2h-2 M7 21H5a2 2 0 0 1-2-2v-2 M7 12h10' },
   { id: 'timer', key: 'ppz.tab_timer', lead: 'ppz.tab_lead.timer', group: 'features', icon: 'M4 14a8 8 0 1 0 16 0a8 8 0 1 0-16 0 M10 2h4 M12 14l3-3' },
+  { id: 'guide', key: 'ppz.tab_guide', lead: 'ppz.tab_lead.guide', group: 'features', beta: true, icon: 'M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3z M9 3v15 M15 6v15' },
   { id: 'regex', key: 'ppz.tab_regex', lead: 'ppz.tab_lead.regex', group: 'tools', icon: 'M17 3v10 M12.67 5.5l8.66 5 M12.67 10.5l8.66-5 M9 17a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v2a2 2 0 0 0 2 2h2a2 2 0 0 0 2-2v-2z' },
   { id: 'dust', key: 'ppz.tab_dust', lead: 'ppz.tab_lead.dust', group: 'tools', fill: true, icon: 'M6 3h12l4 6-10 13L2 9Z M11 3 8 9l4 13 4-13-3-6 M2 9h20' },
+  { id: 'boss', key: 'ppz.tab_boss', lead: 'ppz.tab_lead.boss', group: 'tools', poe1Only: true, fill: true, icon: 'M12 2 4 6v6c0 5 3.5 8.5 8 10 4.5-1.5 8-5 8-10V6Z M9 12l2 2 4-4' },
+  { id: 'atlas', key: 'ppz.tab_atlas', lead: 'ppz.tab_lead.atlas', group: 'tools', poe1Only: true, fill: true, icon: 'M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20 M2 12h20 M12 2a15 15 0 0 1 0 20 M12 2a15 15 0 0 0 0 20' },
   { id: 'track', key: 'ppz.tab_track', lead: 'ppz.tab_lead.track', group: 'tools', fill: true, icon: 'M3 3v18h18 M7 15l4-4 3 3 6-6' },
+  // 2026-12-15 過濾器同步(分支開發中,不合併;main/src/filter-sync/、docs/filter-sync.md)
+  { id: 'filter', key: 'ppz.tab_filter', lead: 'ppz.tab_lead.filter', group: 'tools', beta: true, icon: 'M3 4h18l-7 8v6l-4 2v-8z' },
   { id: 'log', key: 'ppz.tab_log', lead: 'ppz.tab_lead.log', group: 'tools', fill: true, icon: 'M8 6h13 M8 12h13 M8 18h13 M3 6h.01 M3 12h.01 M3 18h.01' },
   { id: 'about', key: 'ppz.tab_about', lead: 'ppz.tab_lead.about', group: 'tools', icon: 'M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0 M12 16v-4 M12 8h.01' }
 ]
@@ -62,7 +71,7 @@ const IDS = new Set<string>(SETTINGS_TABS.map(t => t.id))
 /** 這一頁在目前遊戲會不會出現在選單 */
 export function isTabVisible (id: SettingsTabId, game: 'poe1' | 'poe2'): boolean {
   const def = SETTINGS_TABS.find(t => t.id === id)
-  return !!def && (!def.poe2Only || game === 'poe2')
+  return !!def && (!def.poe2Only || game === 'poe2') && (!def.poe1Only || game === 'poe1')
 }
 
 /** 目前遊戲在選單上的分頁(依組、依順序) */

@@ -35,6 +35,12 @@
 
   <section v-if="showVolume || showItemHover" class="card" data-setting="panel-section">
     <span class="label">{{ t('ppz.section_panel') }}</span>
+    <!-- 2026-12-19:匯率列選哪些通貨(與查價面板最上方、懸浮選單市況同一份設定) -->
+    <div v-if="showVolume" class="srow" data-setting="rate-pairs">
+      <span class="k">{{ t('ppz.rate.setting') }}</span>
+      <div class="rate-row rate-setting"><rate-boxes :state="ratePairs" /></div>
+      <span class="note">{{ t('ppz.rate.setting_note') }}</span>
+    </div>
     <!-- 第 24 步:查價面板通貨價格區的每小時成交量(兩代都有;只有國際服有 poe.ninja);照 Exiled Exchange 2 settings-price-check.vue 的四選一 -->
     <div v-if="showVolume" class="srow">
       <span class="k">{{ t('ppz.currency_volume') }}</span>
@@ -82,6 +88,16 @@
         </div>
       </div>
     </div>
+    <div v-if="showPoe2TradeWeb" class="srow">
+      <span class="k">{{ t('ppz.poe2_trade_web') }}</span>
+      <div class="ctl">
+        <div class="seg" data-setting="poe2-trade-web">
+          <button v-for="w in poe2TradeWebs" :key="w.value" :class="{ on: poe2TradeWeb === w.value }"
+            @click="config.poe2TradeWeb = w.value">{{ w.label }}</button>
+        </div>
+      </div>
+      <span class="note">{{ t('ppz.poe2_trade_web_note') }}</span>
+    </div>
     <div class="srow">
       <span class="k">{{ t('ppz.account_name') }}</span>
       <div class="ctl">
@@ -103,18 +119,22 @@ import { useI18n } from 'vue-i18n'
 import { AppConfig } from '@/web/Config'
 import { CURRENCY_VOLUME_OPTIONS, HOVER_OPTIONS, hasCurrencyVolume, hasDefaultCurrency, hasItemHover } from './price-check-options'
 import HelpTip from '../HelpTip.vue'
+import RateBoxes from '../../overlay/RateBoxes.vue'
+import { useRatePairs } from '../../overlay/use-rate-pair'
 import PageHotkeys from '../PageHotkeys.vue'
 import { poe1CurrencySetting, rememberPoe1 } from '../../price-panel/online-filter-memory'
 import { RELATED_SCALE_DEFAULT, RELATED_SCALE_MAX, RELATED_SCALE_MIN } from '../../related-items-scale'
+import { normPoe2TradeWeb } from '@exile-appraiser/core/realm'
 
 export default defineComponent({
-  components: { HelpTip, PageHotkeys },
+  components: { HelpTip, PageHotkeys, RateBoxes },
   setup () {
     const { t } = useI18n()
     const config = AppConfig()
     return {
       t,
       config,
+      ratePairs: useRatePairs(),
       pc: config.priceCheck,
       // GGG 交易站 trade_filters.price.option 的值(null = 不指定);2026-10-29 起與掛單卡「線上」選單是同一個值
       // (選單可選「混沌 + 神聖」,這裡也要有,否則選了之後三顆都不亮)
@@ -138,7 +158,14 @@ export default defineComponent({
       relDefault: RELATED_SCALE_DEFAULT,
       showItemHover: computed(() => hasItemHover(config.game)),
       showDefaultCurrency: computed(() => hasDefaultCurrency(config.game)),
-      showVolume: computed(() => hasCurrencyVolume(config.realm))
+      showVolume: computed(() => hasCurrencyVolume(config.realm)),
+      // 2026-12-15:PoE2 國際服網頁網域(只對 PoE2 國際服有效,其他隱藏)
+      showPoe2TradeWeb: computed(() => config.game === 'poe2' && config.realm === 'intl'),
+      poe2TradeWeb: computed(() => normPoe2TradeWeb(config.poe2TradeWeb)),
+      poe2TradeWebs: computed(() => [
+        { value: 'pathofexile2' as const, label: `pathofexile2.com${t('ppz.poe2_trade_web_default')}` },
+        { value: 'pathofexile' as const, label: 'www.pathofexile.com' }
+      ])
     }
   }
 })

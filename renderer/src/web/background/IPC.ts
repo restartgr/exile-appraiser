@@ -8,9 +8,10 @@
  * - 瀏覽器預覽(main 的 preview-server,docs/browser-preview.md):boot script 造的 `window.host` shim(`isPreview: true`),
  *   方法經 RPC 到 main,與 Electron 內行為相同(設定寫同一份 config.json);視窗控制類是 no-op。
  */
-import type { HostApi, ItemTextEvent, HostConfigForMain, FocusChangeEvent, TrackAreaOpts, WindowMode, GameId, ClientLogStatus, GameAreaEvent, TimerAction } from '@ipc/types'
+import type { HostApi, ItemTextEvent, HostConfigForMain, FocusChangeEvent, TrackAreaOpts, WindowMode, GameId, ClientLogStatus, GameAreaEvent, GameLevelEvent, GuideAction, TimerAction } from '@ipc/types'
 import type { ConfigChangedEvent, HotkeyRegistration, OcrAvailability, OcrRegionPickTarget, RevealScanEvent, SettingsTabId, LegacySettingsTabId, UpdaterInfo } from '@ipc/types'
 import type { LogEntry, LogSnapshot, PerfRendererReport, PerfState, PerfStateEvent, RuneshapeScanEvent, RuneshapeStats, RuneshapeUiState, ScanMaskReport, OverlayContentState, StashCursorEvent, StashDumpResult, StashScanEvent, StashStats } from '@ipc/types'
+import type { FilterSyncActionResult, FilterSyncView } from '@ipc/types'
 import type { RegexBookmarkRunEvent, RegexPasteRequest, RegexPasteResult, RegexShareRequest } from '@ipc/types'
 import { shallowRef } from 'vue'
 import type { HttpFetch } from '@exile-appraiser/core/http'
@@ -21,6 +22,9 @@ import { perfHooks } from '../perf/renderer-perf'
 const LS_KEY = 'exile-appraiser.config'
 const LS_REGEX_KEY = 'exile-appraiser.regex_state'
 const LS_DUST_KEY = 'exile-appraiser.dust_ui'
+const LS_BOSS_KEY = 'exile-appraiser.boss_profit_ui'
+const LS_ATLAS_BUILDS_KEY = 'exile-appraiser.atlas_build_poe1'
+const LS_ATLAS_UI_KEY = 'exile-appraiser.atlas_ui'
 
 class HostTransport {
   get isElectron (): boolean { return window.host != null }
@@ -96,6 +100,38 @@ class HostTransport {
   async dustUiSave (contents: string): Promise<void> {
     if (window.host?.dustUiSave) return window.host.dustUiSave(contents)
     try { localStorage.setItem(LS_DUST_KEY, contents) } catch {}
+  }
+
+  // ---- 王戰收益面板記憶(main 寫 userData/boss_profit_ui.json;純瀏覽器用 localStorage) ----
+  async bossProfitUiLoad (): Promise<string | null> {
+    if (window.host?.bossProfitUiLoad) return window.host.bossProfitUiLoad()
+    try { return localStorage.getItem(LS_BOSS_KEY) } catch { return null }
+  }
+
+  async bossProfitUiSave (contents: string): Promise<void> {
+    if (window.host?.bossProfitUiSave) return window.host.bossProfitUiSave(contents)
+    try { localStorage.setItem(LS_BOSS_KEY, contents) } catch {}
+  }
+
+  // ---- 輿圖策略(main 寫 userData/atlas_build_poe1.json / atlas_ui.json;純瀏覽器用 localStorage) ----
+  async atlasBuildsLoad (): Promise<string | null> {
+    if (window.host?.atlasBuildsLoad) return window.host.atlasBuildsLoad()
+    try { return localStorage.getItem(LS_ATLAS_BUILDS_KEY) } catch { return null }
+  }
+
+  async atlasBuildsSave (contents: string): Promise<void> {
+    if (window.host?.atlasBuildsSave) return window.host.atlasBuildsSave(contents)
+    try { localStorage.setItem(LS_ATLAS_BUILDS_KEY, contents) } catch {}
+  }
+
+  async atlasUiLoad (): Promise<string | null> {
+    if (window.host?.atlasUiLoad) return window.host.atlasUiLoad()
+    try { return localStorage.getItem(LS_ATLAS_UI_KEY) } catch { return null }
+  }
+
+  async atlasUiSave (contents: string): Promise<void> {
+    if (window.host?.atlasUiSave) return window.host.atlasUiSave(contents)
+    try { localStorage.setItem(LS_ATLAS_UI_KEY, contents) } catch {}
   }
 
   // ---- poe.ninja 價格表快取(main 寫 userData/cache/ninja/<game>_<league>.json;純瀏覽器只存在記憶體) ----
@@ -211,6 +247,11 @@ class HostTransport {
     return window.host?.onConfigChanged?.(cb) ?? (() => {})
   }
 
+  /** 另一端存了正則勾選 / 書籤(main 在 regex-state-save 寫檔後廣播;自己存的不會收到) */
+  onRegexStateChanged (cb: (e: ConfigChangedEvent) => void): () => void {
+    return window.host?.onRegexStateChanged?.(cb) ?? (() => {})
+  }
+
   /** 啟動(或沿用)預覽伺服器並用預設瀏覽器開啟;純瀏覽器沒有 main → null。 */
   async openPreview (): Promise<{ url: string } | null> {
     if (!window.host?.openPreview) return null
@@ -263,6 +304,31 @@ class HostTransport {
       const r = await window.host?.createDesktopShortcut?.()
       return r?.ok ? 'done' : (r?.reason ?? 'failed')
     } catch { return 'failed' }
+  }
+
+  // ---- 2026-12-15 過濾器同步(main/src/filter-sync/;只有 Electron 視窗) ----
+  get canFilterSync (): boolean { return !this.isPreview && typeof window.host?.filterSyncGet === 'function' }
+  async filterSyncGet (): Promise<FilterSyncView | null> { return this.canFilterSync ? ((await window.host?.filterSyncGet?.()) ?? null) : null }
+  /** 呼叫失敗(IPC 拋錯)當成 `{ ok: false }`,錯誤字串給畫面顯示 */
+  async filterSync (action: 'pair' | 'check' | 'unlink' | 'restore' | 'resolve' | 'folder', arg?: string | boolean): Promise<FilterSyncActionResult | null> {
+    if (!this.canFilterSync) return null
+    const h = window.host!
+    try {
+      switch (action) {
+        case 'pair': return await h.filterSyncPair!(String(arg ?? ''))
+        case 'check': return await h.filterSyncCheck!()
+        case 'unlink': return await h.filterSyncUnlink!()
+        case 'restore': return await h.filterSyncRestore!(String(arg ?? ''))
+        case 'resolve': return await h.filterSyncResolve!(arg === true)
+        case 'folder': return await h.filterSyncPickFolder!(arg === true)
+      }
+    } catch (e) {
+      const view = await this.filterSyncGet()
+      return view ? { ok: false, error: e instanceof Error ? e.message : String(e), view } : null
+    }
+  }
+  onFilterSyncState (cb: (v: FilterSyncView) => void): () => void {
+    return (this.canFilterSync ? window.host?.onFilterSyncState?.(cb) : undefined) ?? (() => {})
   }
 
   // ---- 第 29 步:設定 › 記錄 › 效能(main/src/perf/perf-monitor.ts;只有 Electron 視窗) ----
@@ -356,6 +422,16 @@ class HostTransport {
   /** 2026-11-10 speedrun:Client.txt 進入區域(只有 overlay + 自動開始 / 分段開著時) */
   onGameArea (cb: (e: GameAreaEvent) => void): () => void {
     return window.host?.onGameArea?.(cb) ?? (() => {})
+  }
+
+  /** 2026-12-06 章節助手:Client.txt 升級訊息(角色職業) */
+  onGameLevel (cb: (e: GameLevelEvent) => void): () => void {
+    return window.host?.onGameLevel?.(cb) ?? (() => {})
+  }
+
+  /** 2026-12-06 章節助手熱鍵(只有 overlay 會收到) */
+  onGuideAction (cb: (action: GuideAction) => void): () => void {
+    return window.host?.onGuideAction?.(cb) ?? (() => {})
   }
 
   /** Client.txt 監看狀態(設定頁);預覽 / 純瀏覽器沒有 → null */

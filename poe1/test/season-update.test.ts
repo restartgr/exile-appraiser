@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { toMatcherText, planStatText, planTradeText, planOtherTradeTexts, planDeadIds, planItems, applyStatPlan, applyItemPlan, planUniques, planTradeBases, planSupportGemNames, planGems, planMinionDoubled, planRandomSkillGem, planNewStats, planGrantsSkill, planFillIds, planEffectStats, planTypeIds, planRoomNames, planCitadel, planExtraZh, planZhForms, planCondForms, planMercenaryBuilds, planNamedSlots, planTimelessJewels, planFixedCase, planMercenarySkills, EXTRA_ZH_MATCHERS, planGrownPassives, planPassiveRenames, planForbiddenNotables, planMergeDuplicates, planFlagMerge, planIndexableSkills, planDropNoIdStats, planSharedZh, planPresenceForms, planBaseZhNames, betterOf, BETTER_OVERRIDES } from '../../scripts/poe1-season/lib.mjs'
+import { toMatcherText, planStatText, planTradeText, planOtherTradeTexts, planDeadIds, planItems, applyStatPlan, applyItemPlan, planUniques, planTradeBases, planSupportGemNames, planGems, planMinionDoubled, planRandomSkillGem, planNewStats, planGrantsSkill, planFillIds, planEffectStats, planTypeIds, planRoomNames, planCitadel, planExtraZh, planZhForms, planCondForms, planMercenaryBuilds, planNamedSlots, planTimelessJewels, planFixedCase, planMercenarySkills, EXTRA_ZH_MATCHERS, planGrownPassives, planPassiveRenames, planForbiddenNotables, planMergeDuplicates, planFlagMerge, planIndexableSkills, planDropNoIdStats, planSharedZh, planPresenceForms, planBaseZhNames, planTradeTags, betterOf, BETTER_OVERRIDES } from '../../scripts/poe1-season/lib.mjs'
 
 /**
  * 賽季更新腳本的純函式測試(合成輸入,不讀 data/)。
@@ -246,6 +246,18 @@ describe('planDeadIds / applyStatPlan', () => {
     expect('explicit' in out[0].trade.ids).toBe(false)
   })
 
+  // 失敗代表:交易站拿掉詞綴唯一的 id 時整個 trade.ids 變空 → 解析器認不得(3.30.0.9 瑪文邀請 / 祭壇鑰匙的固定詞綴)
+  it('移除後整列沒有任何 id 時,清空的類型留下空清單(只解析、不送查詢)', () => {
+    const rows = [
+      stat('Modifiers to Item Quantity affect the amount of rewards dropped by the boss by #% of their value', [{ string: 'q' }], { implicit: ['implicit.stat_dead'] }),
+      stat('Two', [{ string: 'two' }], { explicit: ['explicit.stat_dead2'], fractured: ['fractured.stat_dead2'] })
+    ]
+    const plan = planDeadIds({ enStats: rows, tradeStats: [] })
+    const out = parseRows(applyStatPlan(toFile(rows), 'en', { replace: plan.replace, remove: plan.remove }))
+    expect(out[0].trade.ids).toEqual({ implicit: [] })
+    expect(out[1].trade.ids).toEqual({ explicit: [], fractured: [] })
+  })
+
   it('同文字有兩個替代時不替換、移除並記 ambiguous', () => {
     const rows = [stat('Delta', [{ string: 'Delta' }], { explicit: ['explicit.stat_dead'] })]
     const tradeStats = [
@@ -299,6 +311,51 @@ describe('planItems / applyItemPlan', () => {
     expect(enOut.at(-1)).toEqual(row('Abyss Thread', 'Abyss Thread', 'abyss-thread', 'https://web.poecdn.com/gen/image/thread.png'))
     expect(zhOut.at(-1)).toEqual(row('深淵絲線', 'Abyss Thread', 'abyss-thread', 'https://web.poecdn.com/gen/image/thread.png'))
     expect(enOut.map((r: any) => r.refName)).not.toContain('Not On Trade')
+  })
+})
+
+describe('planTradeTags(規則 38:兌換代碼跟著交易站兌換清單)', () => {
+  const item = (refName: string, tradeTag?: string, namespace = 'ITEM') => ({ name: refName, refName, namespace, ...(tradeTag ? { tradeTag } : {}), exchangeable: true })
+  const tradeStatic = [
+    { id: 'chaos', text: 'Chaos Orb' },
+    { id: 'mortal-grief', text: 'Mortal Grief' },
+    { id: 'sep', text: '' }
+  ]
+  // 失敗代表:交易站已經不收的代碼還留著 → 大宗兌換回 400「No valid exchange `want` tags were found.」,整件查不到
+  it('交易站不收的代碼:同名有新代碼就換、沒有就拿掉(改走一般搜尋)', () => {
+    const rows = [item('Chaos Orb', 'chaos'), item('Mortal Grief', 'grie'), item("Brinehook's Ducat", 'brinehooks-ducat')]
+    expect(planTradeTags({ enItems: rows, tradeStatic })).toEqual({ grie: 'mortal-grief', 'brinehooks-ducat': null })
+  })
+  // 失敗代表:動到沒過期的代碼、沒代碼的列、傳奇(傳奇不走大宗兌換)
+  it('有效代碼、沒有代碼、傳奇都不動', () => {
+    const rows = [item('Chaos Orb', 'chaos'), item('Engineer\'s Orb'), item('Mortal Grief', 'gone', 'UNIQUE')]
+    expect(planTradeTags({ enItems: rows, tradeStatic })).toEqual({})
+  })
+  // 失敗代表:兩語檔沒有一起改、或改到別列 / 刪掉 exchangeable
+  it('applyItemPlan 兩語都改,拿掉代碼時保留 exchangeable', () => {
+    const rows = [item('Chaos Orb', 'chaos'), item('Mortal Grief', 'grie'), item("Brinehook's Ducat", 'brinehooks-ducat')]
+    const tags = planTradeTags({ enItems: rows, tradeStatic })
+    for (const lang of ['en', 'cmn-Hant'] as const) {
+      const out = parseRows(applyItemPlan(toFile(rows), lang, { tags }))
+      expect(out[0]).toEqual(rows[0])
+      expect(out[1].tradeTag).toBe('mortal-grief')
+      expect('tradeTag' in out[2]).toBe(false)
+      expect(out[2].exchangeable).toBe(true)
+    }
+  })
+  // 失敗代表:同名另一列的有效代碼被一起拿掉(大宗兌換變一般搜尋;審查 2026-12-18)
+  it('同 refName 兩列:只動代碼過期的那列', () => {
+    const rows = [item('Mortal Grief', 'chaos', 'GEM'), item('Mortal Grief', 'grie-old')]
+    const tags = planTradeTags({ enItems: rows, tradeStatic: [{ id: 'chaos', text: 'Chaos Orb' }] })
+    expect(tags).toEqual({ 'grie-old': null })
+    const out = parseRows(applyItemPlan(toFile(rows), 'en', { tags }))
+    expect(out[0].tradeTag).toBe('chaos')
+    expect('tradeTag' in out[1]).toBe(false)
+  })
+  // 失敗代表:兌換清單同名多筆時取到跟規則 2 不同的代碼
+  it('兌換清單同名多筆 → 取第一筆', () => {
+    const s = [{ id: 'a', text: 'X' }, { id: 'b', text: 'X' }]
+    expect(planTradeTags({ enItems: [item('X', 'old')], tradeStatic: s })).toEqual({ old: 'a' })
   })
 })
 
@@ -1925,6 +1982,14 @@ describe('planDropNoIdStats(規則 33:刪掉沒有交易站 id 的聖甲蟲與�
     expect(planDropNoIdStats({ enStats: twin }).drop).toEqual([])
     const group = [{ resolve: { strat: 'trivial-merge' }, stats: [stat(ref, [{ string: 'a' }], {}), stat(ref, [{ string: 'b' }])] }]
     expect(planDropNoIdStats({ enStats: group }).drop).toEqual([])
+  })
+  // 失敗代表:交易站拿掉 id 後刻意留下空清單的列(只解析)被當成「沒有 id」刪掉(3.30.0.9 瑪文邀請的區域固定詞綴)
+  it('類型鍵還在(空清單)的列不刪;沒有任何類型鍵的照刪', () => {
+    const kept = [
+      { ...stat('Modifiers to Item Quantity will affect the number of encounter rewards dropped by #% of their value', [{ string: 'e' }], { implicit: [] }), fromAreaMods: 'yes' },
+      { ...stat("Area contains an additional Smuggler's Cache", [{ string: 'y' }], {}), fromAreaMods: 'yes' }
+    ]
+    expect(planDropNoIdStats({ enStats: kept }).drop).toEqual(["Area contains an additional Smuggler's Cache"])
   })
   // 失敗代表:同一輪 fill / extra 正要補上 id 的列被刪(這是它唯一能恢復的路)
   it('同一輪要補 id 的 ref 不刪', () => {

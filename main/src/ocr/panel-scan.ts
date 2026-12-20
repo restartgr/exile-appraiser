@@ -40,6 +40,7 @@
  */
 import type { OcrRegion, PanelScanEvent, PanelScanRow, RuneshapeStats, RuneshapeTimings, RuneshapeUiState } from '@ipc/types'
 import { hasLangText, type OcrTextLang, type OcrTextLine } from '../../../poe2/src/desecration/ocr-text'
+import { HOTKEY_HOLD_RETRY_MS, yieldToEvents } from '../hotkey-priority'
 import { ocrScale, regionSearchRect, toPhys, toRect, type PhysRect } from './strategy'
 
 // ---------------- 變化偵測(純函式) ----------------
@@ -241,7 +242,8 @@ export function isIdleBlocked (res: { kind: string, block?: string } | null | un
  */
 export function nextTickDelay (res: { kind: string, block?: string } | null | undefined, intervalMs: unknown): number | null {
   if (isIdleBlocked(res)) return IDLE_STOP_BLOCKS.has(res!.block as ScanBlock) ? null : BLOCKED_FALLBACK_MS
-  return clampScanInterval(intervalMs)
+  const ms = clampScanInterval(intervalMs)
+  return res?.kind === 'hotkey-hold' ? Math.min(ms, HOTKEY_HOLD_RETRY_MS) : ms
 }
 
 /** 含 CJK 字的 OCR 行(數字 / 符號雜訊不算);英文客戶端(第 22 步)= 含兩個連續拉丁字母 */
@@ -268,6 +270,12 @@ export function locateGapMs (misses: number): number {
 }
 
 /** 手動區域連續這麼多次 OCR 沒有列(= 已送出空結果)之後才開始退避(空結果的時機不變) */
+/**
+ * #98(2026-12-11):WinRT OCR 在字很大時(2K / 4K、大介面縮放;實測行高約 30 px 以上)會把符文塑形面板當成直書。
+ * 直書時依序用這些倍率重試(只試比原本小的),第一個不是直書的結果就用;最後一個也用在自動定位的整張 ×1。
+ * 原本的 fixture 縮放 2 / 3 倍後 ×1 是直書、×0.5 正常(`main/test/runeshape-scan.test.ts`「#98」)。
+ */
+export const VERTICAL_FALLBACK_SCALES: readonly number[] = [1, 0.5]
 export const IDLE_BACKOFF_AFTER = 2
 /** 手動區域沒有面板時,「有變化但不大」的 OCR 最長間隔 */
 export const IDLE_BACKOFF_MAX_MS = 2500
@@ -275,6 +283,18 @@ export const IDLE_BACKOFF_MAX_MS = 2500
 export function idleGapMs (idleOcrs: number, intervalMs: number): number {
   if (idleOcrs < IDLE_BACKOFF_AFTER) return 0
   return Math.min(IDLE_BACKOFF_MAX_MS, intervalMs * 2 ** (idleOcrs - IDLE_BACKOFF_AFTER + 1))
+}
+
+/** 徽章顯示中,畫面與送出列時相比這麼大比例變了 = 面板關了 / 換畫面 → 先收徽章再辨識(實測關面板 0.6–0.95、捲動與提示約 0.01–0.1) */
+export const PANEL_GONE_RATIO = 0.5
+
+/** 像面板但沒找到標題 / 確認鈕:證據可能在區域外(差分看不到)→ 畫面沒變也隔一段時間再試,每次加倍、最長這麼久 */
+export const UNSURE_RETRY_MAX_MS = 10_000
+/** 補讀沒有改善後,同一份文字多久內不再補讀 */
+export const REREAD_DRY_MS = 5000
+
+export function unsureGapMs (tries: number, intervalMs: number): number {
+  return Math.min(UNSURE_RETRY_MAX_MS, intervalMs * 2 ** Math.max(0, tries - 1))
 }
 
 /** 與上次送出內容完全相同的 `rows`:這段時間內不重送(過了照送一次,renderer 的查價興趣 / 耗時顯示不會停住) */
@@ -378,6 +398,20 @@ export function autoKey (cap: { client: { w: number, h: number }, offset: { x: n
 
 export interface Rect { x: number, y: number, w: number, h: number }
 
+export interface PanelClassify {
+  found: boolean
+  hits: number
+  rows: OcrTextLine[]
+  veto?: string
+  /** 面板內容的簽章:已確認過的同一份內容不必再確認 */
+  key?: string
+  /**
+   * 像面板、但缺少固定元素(標題 / 確認鈕)當證據 → 到 `rect` 多讀一次,`test` 過了才採用 `rows`(2026-12-19,使用者回報沒開面板也出現徽章)。
+   * `rect` 是影像像素,可能超出手動區域:框得小時標題在框外;只用來確認,不從那裡收列
+   */
+  confirm?: { rows: OcrTextLine[], rect: Rect, scales: readonly number[], test: (lines: OcrTextLine[]) => boolean, why: string }
+}
+
 export interface PanelDetector {
   /** log 前綴(`[runeshape]` / `[reveal-scan]`) */
   tag: string
@@ -391,9 +425,14 @@ export interface PanelDetector {
    * 區域 OCR 的結果:有沒有面板、面板命中數、要送給 renderer 的行(沒有面板 → []);
    * `veto` = 有像面板的行、但被偵測器的否決規則擋掉的原因(log 用;褻瀆的物品浮窗)
    */
-  classify: (lines: OcrTextLine[]) => { found: boolean, hits: number, rows: OcrTextLine[], veto?: string }
+  classify: (lines: OcrTextLine[]) => PanelClassify
   /** WinRT 直書重試(符文塑形面板實測會被當成直書) */
   verticalRetry?: (lines: OcrTextLine[]) => boolean
+  /**
+   * 放大後有沒有漏讀(褻瀆:詞綴行少了數字,GitHub issue #121;符文:整列漏掉)。有 → 回傳要補讀的行數與合併函式,
+   * 同一區域依 `scales`(預設只有 ×1)逐一再讀併回,補齊就停;沒有 → null(不多做 OCR)
+   */
+  reread?: (lines: OcrTextLine[]) => { count: number, merge: (alt: OcrTextLine[]) => OcrTextLine[], scales?: readonly number[] } | null
   /** 查價面板開著要不要暫停 */
   pauseOnPricePanel: boolean
 }
@@ -446,6 +485,8 @@ export interface PanelScanDeps {
    * main 的 `ScanMaskStore.pending`,逾時自動放行)。ack 到了 main 呼叫 `drawSettled()` 立刻補一個 tick。省略 = 不等(selftest / 測試)
    */
   drawPending?: () => boolean
+  /** 查價熱鍵處理中(`hotkey-priority.ts`)→ 不開始新的擷取 / OCR,把 main 讓出來;省略 = 不讓 */
+  hotkeyHold?: () => boolean
 }
 
 export type TickResult =
@@ -460,6 +501,8 @@ export type TickResult =
   | { kind: 'locate-miss', timings: RuneshapeTimings }
   /** 第 18 步:等 renderer 回報剛送出那份結果畫出來的徽章位置(遮罩),這個 tick 不擷取 */
   | { kind: 'mask-wait' }
+  /** 查價熱鍵處理中,讓出 main(差分基準 / 退避都不動,`HOTKEY_HOLD_RETRY_MS` 後再看) */
+  | { kind: 'hotkey-hold' }
   | { kind: 'unchanged', mode: 'manual' | 'auto', rect: PhysRect, timings: RuneshapeTimings }
   /** manual:區域沒有面板、畫面有變化但不大 → 退避中,這個 tick 不 OCR(差分基準不動) */
   | { kind: 'backoff', mode: 'manual', rect: PhysRect, waitMs: number, timings: RuneshapeTimings }
@@ -521,7 +564,17 @@ export class PanelScan {
   private panel: RuneshapeStats['panel'] = 'unknown'
   private lastMode: 'manual' | 'auto' | null = null
   /** 直書重試裁出來的面板塊(鍵 = 區域鍵);只在記憶體 */
-  private tight: { key: string, rect: PhysRect } | null = null
+  /** 最近一次確認是面板的內容簽章(`PanelClassify.key`);沒找到面板就清掉 */
+  private confirmedKey: string | null = null
+  /** 上次送出列時的畫面(徽章還在時拿來比;失焦 / 暫停後基準會清掉,這個留著) */
+  private shownFp: { key: string, fp: Fingerprint } | null = null
+  /** 畫面大幅改變時已經送過空結果(下一次連續兩次沒有列不必再送) */
+  private goneSent = false
+  /** 像面板但證據不足:連續幾次、上次什麼時候(`unsureGapMs`) */
+  private unsure = { tries: 0, at: 0 }
+  /** 每個倍率都補不到的那份文字:同一份文字 `REREAD_DRY_MS` 內不再補讀(否則畫面一直動時每次都多跑三遍 OCR) */
+  private rereadDry: { sig: string, at: number } | null = null
+  private tight: { key: string, rect: PhysRect, scale: number } | null = null
   /** manual:連續幾次區域 OCR 沒有列(退避用;找到面板 / 大幅變化 / 暫停歸零) */
   private idleOcrs = 0
   /** 上次對手動區域 OCR 的時間(退避用) */
@@ -637,6 +690,7 @@ export class PanelScan {
   /** 退避 / 重送判斷全部回到初始(暫停、框選確認、換模式後) */
   private resetBackoff () {
     this.idleOcrs = 0
+    this.unsure = { tries: 0, at: 0 }
     this.locateMissStreak = 0
     this.locateFp = null
     this.rowsSig = ''
@@ -771,9 +825,18 @@ export class PanelScan {
     } else {
       lines = (await cap.recognize(full, 1)).lines
     }
+    // #98:字大(高解析度 / 大介面縮放)時 WinRT 把整張當成直書 → 縮小一半再認一次
+    let small = ''
+    if (this.detector.verticalRetry?.(lines)) {
+      const half = await cap.recognize(full, VERTICAL_FALLBACK_SCALES[VERTICAL_FALLBACK_SCALES.length - 1])
+      if (!this.detector.verticalRetry(half.lines)) {
+        lines = half.lines
+        small = '(×1 被當成直書,改用縮小的結果)'
+      }
+    }
     const loc = this.detector.locate(lines, toRect(full))
     const ms = this.clock.now() - t
-    const via = shared ? '(共用另一個掃描剛跑的 ×1 結果)' : ''
+    const via = (shared ? '(共用另一個掃描剛跑的 ×1 結果)' : '') + small
     if (!loc) {
       this.stats.locateMisses++
       this.log(`${this.tag} 自動定位(${why}):整張 ${cap.size.w}x${cap.size.h} ×1 ${ms} ms${via},${lines.length} 行,沒找到面板`)
@@ -812,45 +875,127 @@ export class PanelScan {
   }
 
   /**
-   * 對區域 OCR;`verticalRetry`(符文)判定直書時改走 ×1 找面板 → 只裁那塊 ×3。
-   * 裁切成功後記住(`tight`,鍵 = 區域鍵):同一個區域之後直接 OCR 那塊,只有那塊找不到面板 / 又變直書時才回到整個區域。
+   * 對區域 OCR;`verticalRetry`(符文)判定直書時改走 ×1 找面板 → 只裁那塊重辨識。
+   * #98:字大時 ×1 也會被當成直書 → 依 `VERTICAL_FALLBACK_SCALES` 再縮小試(找面板與裁切塊都是);第一個不是直書的結果就用。
+   * 補讀(`reread`)前查價熱鍵進來 → null(這個 tick 不算,下一個重來);補讀失敗照送第一次的結果。
+   * 裁切成功後記住(`tight`,鍵 = 區域鍵,連同可用的倍率):同一個區域之後直接 OCR 那塊,只有那塊找不到面板 / 又變直書時才回到整個區域。
    */
-  private async recognizeRows (cap: ScanCapture, rect: PhysRect, key: string, timings: RuneshapeTimings): Promise<{ lines: OcrTextLine[], ms: number }> {
+  private async recognizeRows (cap: ScanCapture, rect: PhysRect, key: string, timings: RuneshapeTimings): Promise<{ lines: OcrTextLine[], ms: number } | null> {
     const vertical = this.detector.verticalRetry
     if (!vertical) {
-      const r = await cap.recognize(rect, ocrScale(rect.width, rect.height))
-      return { lines: r.lines, ms: r.ms }
+      const scale = ocrScale(rect.width, rect.height)
+      const r = await cap.recognize(rect, scale)
+      return await this.rereadMissed(cap, rect, scale, r, timings)
     }
     let ms = 0
+    /** 由 `first` 往下試 `VERTICAL_FALLBACK_SCALES`,回傳第一個不是直書的結果(全都是直書 → 最後一次,`upright: false`) */
+    const upright = async (r: PhysRect, first: number) => {
+      const scales = [first, ...VERTICAL_FALLBACK_SCALES.filter(s => s < first)]
+      let last: { lines: OcrTextLine[], scale: number, upright: boolean } = { lines: [], scale: first, upright: false }
+      for (const sc of scales) {
+        const res = await cap.recognize(r, sc)
+        ms += res.ms
+        last = { lines: res.lines, scale: sc, upright: !vertical(res.lines) }
+        if (last.upright) break
+      }
+      return last
+    }
     if (this.tight?.key === key) {
-      const t = this.tight.rect
-      const r = await cap.recognize(t, ocrScale(t.width, t.height))
+      const t = this.tight
+      const r = await cap.recognize(t.rect, t.scale)
       ms += r.ms
-      if (!vertical(r.lines) && this.detector.classify(r.lines).found) {
+      const c = vertical(r.lines) ? null : this.detector.classify(r.lines)
+      if (c && (c.found || c.confirm)) {
         timings.retry = 'vertical'
         return { lines: r.lines, ms }
       }
       this.tight = null
     }
-    const res = await cap.recognize(rect, ocrScale(rect.width, rect.height))
+    const scale = ocrScale(rect.width, rect.height)
+    const res = await cap.recognize(rect, scale)
     ms += res.ms
-    if (!vertical(res.lines)) return { lines: res.lines, ms }
+    if (!vertical(res.lines)) return await this.rereadMissed(cap, rect, scale, { lines: res.lines, ms }, timings)
     timings.retry = 'vertical'
-    const one = await cap.recognize(rect, 1)
-    ms += one.ms
-    const loc = this.detector.locate(one.lines, toRect(rect))
+    // 找面板:每個退路倍率都試,取找到最多列的那次(字大時 ×1 可能只認出兩三列,裁切框會少一截)
+    let one: { lines: OcrTextLine[], scale: number, upright: boolean } = { lines: [], scale: 1, upright: false }
+    let loc: { crop: Rect, count: number } | null = null
+    for (const sc of VERTICAL_FALLBACK_SCALES) {
+      const r = await cap.recognize(rect, sc)
+      ms += r.ms
+      const up = !vertical(r.lines)
+      const l = up ? this.detector.locate(r.lines, toRect(rect)) : null
+      if (l && (!loc || l.count > loc.count)) {
+        loc = l
+        one = { lines: r.lines, scale: sc, upright: true }
+      } else if (!loc && (up || !one.upright)) {
+        one = { lines: r.lines, scale: sc, upright: up }
+      }
+    }
     if (!loc) {
-      this.log(`${this.tag} 區域被 OCR 當成直書,×1 也找不到面板 → 用 ×1 的結果`)
+      this.log(`${this.tag} 區域被 OCR 當成直書,${one.upright ? `×${one.scale} 也找不到面板` : `縮到 ×${one.scale} 仍是直書`} → 用 ×${one.scale} 的結果`)
       return { lines: one.lines, ms }
     }
     const crop = toPhys(loc.crop)
-    const again = await cap.recognize(crop, ocrScale(crop.width, crop.height))
-    ms += again.ms
-    const stillVertical = vertical(again.lines)
-    this.log(`${this.tag} 區域被 OCR 當成直書 → ×1 找到 ${loc.count} 列,裁 (${crop.x},${crop.y} ${crop.width}x${crop.height}) 重辨識${stillVertical ? '仍是直書,改用 ×1 結果' : ',之後同一區域直接用這塊'}`)
-    if (stillVertical) return { lines: one.lines, ms }
-    this.tight = { key, rect: crop }
+    const again = await upright(crop, ocrScale(crop.width, crop.height))
+    this.log(`${this.tag} 區域被 OCR 當成直書 → ×${one.scale} 找到 ${loc.count} 列,裁 (${crop.x},${crop.y} ${crop.width}x${crop.height}) ×${again.scale} 重辨識${again.upright ? ',之後同一區域直接用這塊' : '仍是直書,改用 ×' + one.scale + ' 結果'}`)
+    if (!again.upright) return { lines: one.lines, ms }
+    this.tight = { key, rect: crop, scale: again.scale }
     return { lines: again.lines, ms }
+  }
+
+  /** 放大後有漏讀(`PanelDetector.reread`)→ 同一區域換倍率再讀一次併回;重讀的結果是直書或失敗就用原本的 */
+  private async rereadMissed (cap: ScanCapture, rect: PhysRect, scale: number, r: { lines: OcrTextLine[], ms: number }, timings: RuneshapeTimings): Promise<{ lines: OcrTextLine[], ms: number } | null> {
+    const again = scale > 1 ? this.detector.reread?.(r.lines) : null
+    if (!again) return r
+    const sig = r.lines.map(l => l.text).join('\n')
+    const now = (this.deps.clock ?? REAL_CLOCK).now()
+    if (this.rereadDry?.sig === sig && now - this.rereadDry.at < REREAD_DRY_MS) return r
+    if (await this.yieldForHotkey()) return null
+    timings.reread = again.count
+    try {
+      let need: typeof again | null = again
+      for (const s of (again.scales ?? [1]).filter(s => s < scale)) {
+        timings.rereadScale = s
+        const alt = await cap.recognize(rect, s)
+        r = { lines: this.detector.verticalRetry?.(alt.lines) ? r.lines : need.merge(alt.lines), ms: r.ms + alt.ms }
+        need = this.detector.reread?.(r.lines) ?? null
+        if (!need) break
+        if (await this.yieldForHotkey()) return null
+      }
+      this.rereadDry = need && r.lines.map(l => l.text).join('\n') === sig ? { sig, at: now } : null
+      return r
+    } catch (e) {
+      this.log(`${this.tag} 漏讀補讀失敗,用原本的結果:${e instanceof Error ? e.message : String(e)}`)
+      return r
+    }
+  }
+
+  /** 缺固定元素的候選:到附近多讀一次確認(`PanelClassify.confirm`)。查價熱鍵進來 → null(這個 tick 不算) */
+  private async confirmPanel (cap: ScanCapture, c: PanelClassify): Promise<{ cls: PanelClassify, ms: number } | null> {
+    const q = c.confirm
+    if (c.found || !q) return { cls: c, ms: 0 }
+    const ok: PanelClassify = { found: true, hits: c.hits, rows: q.rows, key: c.key }
+    if (c.key != null && c.key === this.confirmedKey) return { cls: ok, ms: 0 }
+    const x = Math.max(0, Math.floor(q.rect.x))
+    const y = Math.max(0, Math.floor(q.rect.y))
+    const rect: PhysRect = { x, y, width: Math.min(cap.size.w, Math.ceil(q.rect.x + q.rect.w)) - x, height: Math.min(cap.size.h, Math.ceil(q.rect.y + q.rect.h)) - y }
+    let ms = 0
+    if (rect.width >= 8 && rect.height >= 8) {
+      for (const s of new Set(q.scales.map(s => Math.min(s, ocrScale(rect.width, rect.height))))) {
+        if (await this.yieldForHotkey()) return null
+        const r = await cap.recognize(rect, s)
+        ms += r.ms
+        if (q.test(r.lines)) return { cls: ok, ms }
+      }
+    }
+    return { cls: { ...c, veto: c.veto ?? q.why }, ms }
+  }
+
+  /** 擷取與「放大 + 編碼」之間讓一次事件迴圈:排隊中的查價熱鍵先跑;熱鍵處理中 → true(這個 tick 不 OCR) */
+  private async yieldForHotkey (): Promise<boolean> {
+    if (!this.deps.hotkeyHold) return false
+    await yieldToEvents()
+    return this.deps.hotkeyHold()
   }
 
   /** 一次掃描(計時器呼叫;測試直接呼叫)。進入即設 `ticking`,上一個還沒做完(含等 detector 資料)→ overlap */
@@ -893,6 +1038,7 @@ export class PanelScan {
     const eff: 'manual' | 'auto' = mode
     // auto 且沒有快取:低頻定位,沒到時間連擷取都不做
     if (eff === 'auto' && !this.auto && now() - Math.max(this.lastLocateAt, this.lastLocateCheckAt) < LOCATE_INTERVAL_MS) return { kind: 'locate-wait' }
+    if (this.deps.hotkeyHold?.()) return { kind: 'hotkey-hold' }
     // 第 18 步:剛送出的結果 renderer 還沒回報遮罩 → 先別擷取(否則會截到還沒遮的新徽章);ack 到了 drawSettled() 補 tick
     if (this.deps.drawPending?.()) {
       this.maskWaiting = true
@@ -929,6 +1075,7 @@ export class PanelScan {
             this.sched.locateSkips++
             return { kind: 'locate-skip', why: skip }
           }
+          if (await this.yieldForHotkey()) return { kind: 'hotkey-hold' }
           const loc = await this.locate(cap, '尋找面板')
           timings.locateMs = loc.ms
           this.locateFp = { key: ak, fp: fpFull }
@@ -957,11 +1104,22 @@ export class PanelScan {
       const key = rectKey(cap, rect)
       const t1 = now()
       let fp = cap.fingerprint(rect)
-      const base = this.baseline?.key === key ? this.baseline.fp : null
+      let base = this.baseline?.key === key ? this.baseline.fp : null
       const diff = base ? frameDiff(base, fp) : null
       timings.diffMs = now() - t1
       if (diff) timings.diff = { mean: Math.round(diff.mean * 100) / 100, changedRatio: Math.round(diff.changedRatio * 10000) / 10000 }
-      if (base && !isChanged(diff, this.deps.thresholds)) {
+      const shownDiff = this.shown && this.shownFp?.key === key ? frameDiff(this.shownFp.fp, fp) : null
+      if (shownDiff && shownDiff.changedRatio >= PANEL_GONE_RATIO) {
+        this.emit('empty', [], cap.client, timings)
+        this.shown = false
+        this.shownFp = null
+        this.goneSent = true
+        // 徽章已收:基準一起丟,這個 tick 若被查價熱鍵 / OCR 忙碌擋下,面板恢復原樣時才會重讀(不然一直是「沒變」、徽章不回來)
+        this.baseline = null
+        base = null
+      }
+      const retryUnsure = this.unsure.tries > 0 && now() - this.unsure.at >= unsureGapMs(this.unsure.tries, clampScanInterval(cfg.intervalMs))
+      if (base && !retryUnsure && !isChanged(diff, this.deps.thresholds)) {
         timings.totalMs = now() - t0
         this.stats.skippedUnchanged++
         this.stats.last = timings
@@ -970,7 +1128,7 @@ export class PanelScan {
       }
       // 手動區域沒有面板(已送出空結果)時的退避:有變化但不大 → 拉長 OCR 間隔(差分基準不動,下次仍與上次 OCR 的畫面比);
       // 大幅變化(面板出現 / 淡入過半 / 換頁)→ 立即 OCR 並重置
-      if (eff === 'manual' && base && this.idleOcrs >= IDLE_BACKOFF_AFTER) {
+      if (eff === 'manual' && base && !retryUnsure && this.idleOcrs >= IDLE_BACKOFF_AFTER) {
         if (isLargeChange(base, fp)) {
           this.idleOcrs = 0
         } else {
@@ -983,6 +1141,7 @@ export class PanelScan {
           }
         }
       }
+      if (await this.yieldForHotkey()) return { kind: 'hotkey-hold' }
       // 擷取期間別的掃描開始辨識了 → 讓它先(不設基準,下一個 tick 重來)
       if (this.deps.ocrBusy()) {
         this.stats.skippedBusy++
@@ -1004,14 +1163,19 @@ export class PanelScan {
       if (eff === 'manual') this.lastRegionOcrAt = t2
       const newKey = rectKey(cap, rect)
       const res = await this.recognizeRows(cap, rect, newKey, timings)
+      const seen = res && det.classify(res.lines)
+      const checked = seen && await this.confirmPanel(cap, seen)
+      if (!res || !checked) return { kind: 'hotkey-hold' }
+      const cls = checked.cls
+      this.unsure = !cls.found && seen.confirm ? { tries: this.unsure.tries + 1, at: now() } : { tries: 0, at: 0 }
+      this.confirmedKey = cls.found ? cls.key ?? null : null
       timings.ocrWallMs = now() - t2
-      timings.ocrMs = res.ms
+      timings.ocrMs = res.ms + checked.ms
       timings.totalMs = now() - t0
       this.pushHist(this.ocrHist, timings.ocrWallMs)
       this.stats.ocrRuns++
       this.stats.last = timings
       this.lastErrorKind = ''
-      const cls = det.classify(res.lines)
       const panelRows = cls.hits
       const rows: PanelScanRow[] = cls.found
         ? cls.rows.map(l => ({ text: l.text, x: l.x + cap.offset.x, y: l.y + cap.offset.y, w: l.w, h: l.h }))
@@ -1029,9 +1193,15 @@ export class PanelScan {
       if (logKey !== this.lastLogKey) {
         const d = timings.diff ? `差分 ${timings.diff.mean}/${(timings.diff.changedRatio * 100).toFixed(2)}%` : '無基準'
         this.log(`${this.tag} #${this.seq + 1} ${eff} 區域 ${rect.width}x${rect.height} ×${ocrScale(rect.width, rect.height)}:擷取 ${captureMs} ms、` +
-          `${timings.locateMs != null ? `定位 ${timings.locateMs} ms、` : ''}${d}(${timings.diffMs} ms)、OCR ${timings.ocrWallMs} ms(行程內 ${res.ms}${timings.retry ? ',直書重試' : ''})、` +
+          `${timings.locateMs != null ? `定位 ${timings.locateMs} ms、` : ''}${d}(${timings.diffMs} ms)、OCR ${timings.ocrWallMs} ms(行程內 ${res.ms}${timings.retry ? ',直書重試' : ''}${timings.reread ? `,漏讀 ${timings.reread} 行 ×${timings.rereadScale} 補讀` : ''})、` +
           `總計 ${timings.totalMs} ms${cap.masked ? `、遮掉自己的徽章 ${cap.masked} 塊` : ''};${res.lines.length} 行 → ${rows.length} 列(面板命中 ${panelRows}${cls.veto ? `;不是面板:${cls.veto}` : ''})` +
           `${this.logRepeats ? `;其間 ${this.logRepeats} 次結果與前一行相同未記` : ''}`)
+        // 2026-12-16 診斷(使用者回報符文兩列時徽章偏掉):列框與遮罩(client 實體像素),對照截圖找偏移來源
+        if (rows.length) {
+          const box = (r: { x: number, y: number, w: number, h: number }) => `(${Math.round(r.x)},${Math.round(r.y)} ${Math.round(r.w)}x${Math.round(r.h)})`
+          const masks = cap.maskRects?.length ? `;遮罩 ${cap.maskRects.map(m => box({ x: m.x + cap.offset.x, y: m.y + cap.offset.y, w: m.w, h: m.h })).join(' ')}` : ''
+          this.log(`${this.tag} 列框(client ${cap.client.w}x${cap.client.h}):${rows.map(r => `${box(r)} ${r.text.replace(/\s+/g, '')}`).join(' | ')}${masks}`)
+        }
         this.lastLogKey = logKey
         this.logRepeats = 0
       } else {
@@ -1041,6 +1211,8 @@ export class PanelScan {
         this.baseline = { key: newKey, fp }
         this.emptyStreak = 0
         this.shown = true
+        this.shownFp = { key: newKey, fp }
+        this.goneSent = false
         const sent = this.emit('rows', rows, cap.client, timings)
         return sent
           ? { kind: 'ocr', mode: eff, rect, rows: rows.length, panelRows, sent: 'rows', timings }
@@ -1052,7 +1224,9 @@ export class PanelScan {
         // auto 快取剛被清掉 → 基準也不留(下一次換新區域)
         this.baseline = eff === 'auto' && !this.auto ? null : { key: newKey, fp }
         if (this.emptyStreak === 2) {
-          this.emit('empty', [], cap.client, timings)
+          // 畫面大幅改變時已經先收過徽章就不重複送
+          if (!this.goneSent) this.emit('empty', [], cap.client, timings)
+          this.goneSent = false
           this.shown = false
           return { kind: 'ocr', mode: eff, rect, rows: 0, panelRows, sent: 'empty', timings }
         }

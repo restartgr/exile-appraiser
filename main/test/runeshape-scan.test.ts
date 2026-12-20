@@ -6,7 +6,7 @@ import {
   type Fingerprint, type ScanCapture, type ScanClock, type ScanConfig, type ScanEnv
 } from '../src/ocr/runeshape-scan'
 import {
-  IDLE_BACKOFF_MAX_MS, LARGE_DIFF_THRESHOLDS, LOCATE_BACKOFF_MAX_MS, REPEAT_ROWS_MS, SharedLocateOcr, idleGapMs, isLargeChange, locateGapMs, rowsSignature, tileMaxDiff
+  IDLE_BACKOFF_MAX_MS, LARGE_DIFF_THRESHOLDS, LOCATE_BACKOFF_MAX_MS, REPEAT_ROWS_MS, REREAD_DRY_MS, SharedLocateOcr, idleGapMs, isLargeChange, locateGapMs, rowsSignature, tileMaxDiff
 } from '../src/ocr/panel-scan'
 
 /** 手動推進的假時鐘:`advance(ms)` 依序觸發到期的計時器 */
@@ -51,6 +51,8 @@ interface Harness {
     locateLines?: Line[]
     /** 區域 ×3 回直書結果(模擬 WinRT 把面板當成直書) */
     verticalAt3?: boolean
+    /** #98:倍率大於這個值一律回直書結果(字大的畫面:×3 / ×1 都是直書,縮小才正常) */
+    verticalAbove?: number
     client: { w: number, h: number }
     captures: number
     ocrs: number
@@ -67,6 +69,8 @@ const PANEL_LINES: Line[] = [
   { text: '維里西姆堆', x: 1000, y: 410, w: 100, h: 20 },
   { text: '技能：排斥', x: 1010, y: 465, w: 90, h: 20 }
 ]
+/** 面板標題(單列面板要有它才算) */
+const TITLE: Line = { text: '符 形 組 合', x: 940, y: 245, w: 84, h: 22 }
 const VERTICAL_LINES: Line[] = [
   { text: '文 斥 星 片 軍', x: 1080, y: 300, w: 20, h: 300 },
   { text: '等 技 等 等 等', x: 1010, y: 300, w: 20, h: 280 }
@@ -79,7 +83,7 @@ function harness (over: Partial<ScanConfig> = {}): Harness {
   const state: Harness['state'] = {
     busy: false,
     frame: fp(10),
-    lines: [{ text: '1x 崇高 石', x: 1010, y: 300, w: 80, h: 20 }, { text: '12', x: 1100, y: 300, w: 20, h: 20 }],
+    lines: [TITLE, { text: '1x 崇高 石', x: 1010, y: 300, w: 80, h: 20 }, { text: '12', x: 1100, y: 300, w: 20, h: 20 }],
     client: { w: 2000, h: 1000 },
     captures: 0,
     ocrs: 0,
@@ -102,7 +106,9 @@ function harness (over: Partial<ScanConfig> = {}): Harness {
         recognize: async (rect, scale) => {
           state.ocrs++
           state.ocrRects.push({ rect, scale })
-          const src = scale === 1 && state.locateLines ? state.locateLines : scale > 1 && state.verticalAt3 && rect.width >= 400 ? VERTICAL_LINES : state.lines
+          const src = state.verticalAbove != null && scale > state.verticalAbove
+            ? VERTICAL_LINES
+            : scale <= 1 && state.locateLines ? state.locateLines : scale > 1 && state.verticalAt3 && rect.width >= 400 ? VERTICAL_LINES : state.lines
           return { lines: src.map(l => ({ ...l })), ms: 42 }
         }
       }
@@ -367,6 +373,173 @@ describe('RuneshapeScan 迴圈(假時鐘)', () => {
   })
 })
 
+describe('沒開面板不出現徽章、兩列面板正常(2026-12-19 使用者回報)', () => {
+  const at = (text: string, x: number, y: number, w = 90): Line => ({ text, x, y, w, h: 20 })
+  const run = async (lines: Line[]) => {
+    const h = harness()
+    h.state.lines = lines
+    return { h, r: await h.scan.tick() }
+  }
+  it.each([
+    ['地上物品標籤(一行貼一行、置中)', [at('返回地面', 1000, 280, 80), at('18x 維里西姆', 985, 310, 110), at('3x 巧匠石', 995, 340), at('2x 崇高石', 996, 370)]],
+    ['兩個剛好右緣對齊的地上標籤', [at('1x 巧匠石', 1000, 300), at('2x 富豪石', 1000, 360)]],
+    ['聊天 / 直播名稱', [at('5乂 測試頻道名稱', 910, 600, 150), at('晚上一起打王嗎', 910, 628, 140)]],
+    ['物品說明', [at('堆疊數量: 256 / 5000', 1000, 300, 180), at('256x 貢禮', 1040, 330)]]
+  ])('%s → 不是面板、不送列', async (_n, lines) => {
+    const { h, r } = await run(lines as Line[])
+    expect(r).toMatchObject({ kind: 'ocr', rows: 0 })
+    expect(h.events).toEqual([])
+    expect(h.scan.snapshot().panel).toBe('not-found')
+  })
+  it('兩列的窄面板(標題右緣剛好跟列對齊):只送兩列,標題不送', async () => {
+    const { h } = await run([at('符 形 組 合', 1010, 245, 84), at('lx 奧爾羅斯之傳', 1000, 300, 100), at('3x 富豪石', 1010, 355)])
+    expect(h.events[0].rows.map(r => r.text)).toEqual(['lx 奧爾羅斯之傳', '3x 富豪石'])
+  })
+  it('左邊的聊天 / 好友名與面板同高 → 不混進列', async () => {
+    const { h } = await run([...PANEL_LINES, at('直播中的朋友', 905, 356, 70), at('12x 測試名稱', 905, 410, 70)])
+    expect(h.events[0].rows.map(r => r.text)).toEqual(PANEL_LINES.map(l => l.text))
+  })
+  it('標題在框外 / 放大時沒讀到:到第一列上方多讀一次,讀到才顯示;同一份內容不重複確認', async () => {
+    const h = harness()
+    const two = [at('1x 崇高石', 1010, 300), at('3x 富豪石', 1010, 355)]
+    h.state.lines = two
+    const scan = h.scan as unknown as { deps: { capture: (b: unknown) => Promise<ScanCapture> } }
+    const capture = scan.deps.capture
+    let confirms = 0
+    scan.deps.capture = async (b) => {
+      const c = await capture(b)
+      const rec = c.recognize
+      return { ...c, recognize: async (rect, s) => {
+        if (rect.width === 500) return await rec(rect, s)
+        confirms++
+        expect(rect.y + rect.height).toBeLessThanOrEqual(300)
+        return { lines: s === 1 ? [TITLE] : [], ms: 5 }
+      } }
+    }
+    expect(await h.scan.tick()).toMatchObject({ rows: 2, sent: 'rows', timings: { ocrMs: 52 } })
+    expect(confirms).toBe(2) // ×3 沒讀到 → ×1
+    h.state.frame = fp(90)
+    expect(await h.scan.tick()).toMatchObject({ rows: 2 })
+    expect(confirms).toBe(2)
+  })
+  const names = (h: Harness) => h.events[0]?.rows.map(r => r.text)
+  const col = (...texts: string[]) => texts.map((t, i) => at(t, 1010, 300 + i * 56))
+  it('中間連續好幾列沒有前綴(泛稱 / 未發現)→ 上下兩段的列都送', async () => {
+    const a = ['1x 崇高石', '維里西姆堆', '隨機通貨', '1x 神聖石', '2x 富豪石']
+    expect(names((await run([TITLE, ...col(...a)])).h)).toEqual(a)
+    const b = ['技能等級20：傳導符文', '技能：排斥', '未發現', '未發現', '未發現', '輔助：震盪符文', '輔助：火焰穿透', '1x 崇高石']
+    expect(names((await run([TITLE, ...col(...b)])).h)).toEqual(b)
+    expect(names((await run(col(...b))).h)).toEqual(b) // 標題沒讀到也一樣
+  })
+  it('放大後第一列只讀到一個碎字(使用者截圖「3x 完美混沌石」→「完」)→ 換倍率再讀補上', async () => {
+    const second = at('lx 奧爾羅斯的傳奇', 1010, 412, 190)
+    const first = at('3x 完美混沌石', 1057, 304, 143)
+    for (const x3 of [[at('完', 1087, 304, 21), second], [TITLE, at('富', 1136, 304, 20), at('豪', 1159, 304, 21), second], [{ ...TITLE, y: 200 }, second], [second]]) {
+      const h = harness()
+      h.state.lines = x3
+      h.state.locateLines = [TITLE, first, second]
+      const scan = h.scan as unknown as { deps: { capture: (b: unknown) => Promise<ScanCapture> } }
+      const capture = scan.deps.capture
+      scan.deps.capture = async (b) => {
+        const c = await capture(b)
+        return { ...c, recognize: async (_r, s) => ({ lines: s === 3 ? x3 : [TITLE, first, second], ms: 5 }) }
+      }
+      expect(await h.scan.tick()).toMatchObject({ rows: 2, timings: { reread: 1, rereadScale: 1 } })
+      expect(names(h)).toEqual(['3x 完美混沌石', 'lx 奧爾羅斯的傳奇'])
+    }
+  })
+  it('每個倍率都補不到 → 同一份文字 5 秒內不再補讀,之後會再試', async () => {
+    const frag = [TITLE, at('富', 1136, 304, 20), at('lx 奧爾羅斯的傳奇', 1010, 412, 190)]
+    const h = harness()
+    const scales: number[] = []
+    const scan = h.scan as unknown as { deps: { capture: (b: unknown) => Promise<ScanCapture> }, baseline: unknown }
+    const capture = scan.deps.capture
+    scan.deps.capture = async (b) => ({ ...await capture(b), recognize: async (_r, s) => { scales.push(s); return { lines: frag, ms: 5 } } })
+    const read = async (): Promise<number[]> => { scales.length = 0; scan.baseline = null; await h.scan.tick(); return [...scales] }
+    expect(await read()).toEqual([3, 1, 2, 1.5])
+    expect(await read()).toEqual([3])
+    await h.clk.advance(REREAD_DRY_MS)
+    expect(await read()).toEqual([3, 1, 2, 1.5])
+  })
+  it('×1 還是缺 → 再用 ×2;都補不到就送讀得到的列', async () => {
+    const second = at('lx 奧爾羅斯的傳奇', 1010, 412, 190)
+    const frag = [TITLE, at('富', 1136, 304, 20), second]
+    for (const at2 of [[TITLE, at('3x 高階富豪石', 1057, 304, 143), second], frag]) {
+      const h = harness()
+      const scales: number[] = []
+      const scan = h.scan as unknown as { deps: { capture: (b: unknown) => Promise<ScanCapture> } }
+      const capture = scan.deps.capture
+      scan.deps.capture = async (b) => ({ ...await capture(b), recognize: async (_r, s) => { scales.push(s); return { lines: s === 2 ? at2 : frag, ms: 5 } } })
+      await h.scan.tick()
+      expect(scales).toEqual(at2 !== frag ? [3, 1, 2] : [3, 1, 2, 1.5])
+      expect(names(h)).toContain('lx 奧爾羅斯的傳奇')
+      expect(names(h).includes('3x 高階富豪石')).toBe(at2 !== frag)
+    }
+  })
+  // 失敗代表:收徽章的那個 tick 被查價 / 別的辨識擋下,面板恢復原樣後一直判「沒變」,徽章不再出現
+  it('收徽章的那個 tick 沒辨識到 → 面板恢復原樣時重讀,徽章回來', async () => {
+    const h = harness()
+    await h.scan.tick()
+    h.state.frame = fp(120)
+    h.state.busy = true
+    const scan = h.scan as unknown as { deps: { ocrBusy: () => boolean } }
+    let n = 0
+    scan.deps.ocrBusy = () => ++n > 1 // 擷取前還沒忙、擷取後才忙
+    expect(await h.scan.tick()).toEqual({ kind: 'busy' })
+    expect(h.events.at(-1)?.reason).toBe('empty')
+    h.state.frame = fp(10)
+    scan.deps.ocrBusy = () => false
+    expect((await h.scan.tick()).kind).toBe('ocr')
+    expect(h.events.at(-1)?.reason).toBe('rows')
+  })
+  it('徽章顯示中關掉面板(畫面大半改變)→ 辨識前就先收徽章,失焦回來也一樣;小變化不收', async () => {
+    for (const blur of [false, true]) {
+      const h = harness()
+      h.state.lines = [TITLE, ...PANEL_LINES]
+      await h.scan.tick()
+      expect(h.events.map(e => e.reason)).toEqual(['rows'])
+      const small = fp(10); small.data.fill(200, 0, 64 * 8)
+      h.state.frame = small
+      await h.scan.tick()
+      expect(h.events.map(e => e.reason)).toEqual(['rows'])
+      if (blur) { h.env.gameActive = false; await h.scan.tick(); h.env.gameActive = true }
+      h.state.frame = fp(120)
+      h.state.lines = []
+      await h.scan.tick()
+      expect(h.events.map(e => e.reason)).toEqual(['rows', 'empty'])
+    }
+  })
+  it('列都讀到了就不多讀', async () => {
+    const { r, h } = await run([TITLE, ...PANEL_LINES])
+    expect(r).toMatchObject({ rows: 4 })
+    expect(h.state.ocrs).toBe(1)
+  })
+  it('右緣被別的工具畫的數字撐寬的列照送', async () => {
+    const wide = { ...at('3x 富豪石 12 0', 1010, 356), w: 150 }
+    expect(names((await run([TITLE, at('1x 崇高石', 1010, 300), wide, at('3x 神聖石', 1010, 412)])).h)).toEqual(['1x 崇高石', '3x 富豪石 12 0', '3x 神聖石'])
+  })
+  it('書本分頁(標題是分頁名):解鎖的只有一兩列也算;分頁名離太遠或不在列上方不算', async () => {
+    const tab = at('寶 石', 900, 245, 44)
+    expect((await run([tab, at('技能：排斥', 1010, 300)])).r).toMatchObject({ rows: 1 })
+    expect((await run(col('技能：排斥', '輔助：震盪符文', '未發現', '未發現', '未發現'))).r).toMatchObject({ rows: 5, panelRows: 2 })
+    expect((await run([{ ...tab, y: 120 }, at('技能：排斥', 1010, 300)])).r).toMatchObject({ rows: 0 })
+    expect((await run([{ ...tab, y: 400 }, at('技能：排斥', 1010, 300)])).r).toMatchObject({ rows: 0 })
+  })
+  it('標題在區域外、晚一點才讀得到:區域沒變也會再試(間隔加倍、最長 10 秒),讀到就顯示', async () => {
+    const h = harness()
+    h.state.lines = col('1x 崇高石', '3x 富豪石')
+    h.state.locateLines = [] // ×1 找標題
+    h.scan.start()
+    await h.clk.advance(60_000)
+    expect(h.events.map(e => e.reason)).toEqual(['empty'])
+    expect(h.state.ocrRects.filter(r => r.rect.width === 500 && r.scale === 3).length).toBeLessThan(13) // 60 秒內不會每秒重讀
+    h.state.locateLines = [TITLE]
+    await h.clk.advance(11_000)
+    expect(h.events.at(-1)).toMatchObject({ reason: 'rows' })
+    expect(h.events.at(-1)!.rows).toHaveLength(2)
+  })
+})
+
 describe('手動區域(runeshapeRegion 有值)', () => {
   it('區域內沒找到面板 → 設定頁狀態 not-found;不改掃全畫面(只 OCR 區域)', async () => {
     const h = harness()
@@ -389,19 +562,54 @@ describe('手動區域(runeshapeRegion 有值)', () => {
     expect(r).toMatchObject({ kind: 'ocr', rows: 4, panelRows: 3, timings: { retry: 'vertical', mode: 'manual' } })
     // 區域 (900,250 500x500);×1 找到的面板框夾進區域 → (900,250 212x290)
     expect(h.state.ocrRects.map(x => [x.rect.x, x.rect.y, x.rect.width, x.rect.height, x.scale])).toEqual([
-      [900, 250, 500, 500, 3], [900, 250, 500, 500, 1], [900, 250, 212, 290, 3]
+      [900, 250, 500, 500, 3], [900, 250, 500, 500, 1], [900, 250, 500, 500, 0.5], [900, 250, 212, 290, 3]
     ])
     expect(h.events[0].rows.map(x => x.text)).toEqual(PANEL_LINES.map(l => l.text))
     // 之後同一區域有變化 → 直接 OCR 記住的那塊(不再先 ×3 整個區域)
     h.state.frame = fp(90)
     expect(await h.scan.tick()).toMatchObject({ kind: 'ocr', rows: 4, timings: { retry: 'vertical' } })
-    expect(h.state.ocrRects.slice(3).map(x => [x.rect.width, x.scale])).toEqual([[212, 3]])
+    expect(h.state.ocrRects.slice(4).map(x => [x.rect.width, x.scale])).toEqual([[212, 3]])
     // 那塊找不到面板列 → 回到整個區域(這次沒有直書)
     h.state.verticalAt3 = false
     h.state.lines = []
     h.state.frame = fp(150)
     await h.scan.tick()
-    expect(h.state.ocrRects.slice(4).map(x => [x.rect.width, x.scale])).toEqual([[212, 3], [500, 3]])
+    expect(h.state.ocrRects.slice(5).map(x => [x.rect.width, x.scale])).toEqual([[212, 3], [500, 3]])
+  })
+})
+
+describe('#98 字大時 ×1 也被當成直書', () => {
+  it('手動區域:×3、×1 都是直書 → ×0.5 找面板列 → 裁切塊也縮小重辨識並記住倍率', async () => {
+    const h = harness()
+    h.state.lines = PANEL_LINES
+    h.state.verticalAbove = 0.5
+    const r = await h.scan.tick()
+    expect(r).toMatchObject({ kind: 'ocr', rows: 4, panelRows: 3, timings: { retry: 'vertical', mode: 'manual' } })
+    expect(h.state.ocrRects.map(x => [x.rect.width, x.scale])).toEqual([
+      [500, 3], [500, 1], [500, 0.5], [212, 3], [212, 1], [212, 0.5]
+    ])
+    expect(h.events[0].rows.map(x => x.text)).toEqual(PANEL_LINES.map(l => l.text))
+    // 下一次直接用記住的那塊與倍率
+    h.state.frame = fp(90)
+    expect(await h.scan.tick()).toMatchObject({ kind: 'ocr', rows: 4 })
+    expect(h.state.ocrRects.slice(6).map(x => [x.rect.width, x.scale])).toEqual([[212, 0.5]])
+  })
+
+  it('每個倍率都是直書 → 不送列(與改版前相同的退路)', async () => {
+    const h = harness()
+    h.state.lines = PANEL_LINES
+    h.state.verticalAbove = 0
+    expect(await h.scan.tick()).toMatchObject({ kind: 'ocr', rows: 0 })
+  })
+
+  it('自動定位:全畫面 ×1 是直書 → ×0.5 再定位', async () => {
+    const h = harness({ region: null })
+    h.state.lines = PANEL_LINES
+    h.state.locateLines = PANEL_LINES
+    h.state.verticalAbove = 0.5
+    const r = await h.scan.tick()
+    expect(h.state.ocrRects.slice(0, 2).map(x => [x.rect.width, x.scale])).toEqual([[1900, 1], [1900, 0.5]])
+    expect(r).toMatchObject({ mode: 'auto', rows: 4 })
   })
 })
 
@@ -748,18 +956,18 @@ describe('共用定位 OCR / tick 不重入 / 相同結果不重送', () => {
   it('相同的列不重送(10 秒內);面板關了 / 再開 / 暫停恢復等狀態轉換照送', async () => {
     const h = harness()
     expect(await h.scan.tick()).toMatchObject({ sent: 'rows' })
-    h.state.frame = fp(90) // 畫面變了但 OCR 結果一樣
+    h.state.frame = fp(20) // 畫面變了但 OCR 結果一樣
     expect(await h.scan.tick()).toMatchObject({ kind: 'ocr', rows: 1, sent: null, deduped: true })
     expect(h.events).toHaveLength(1)
     expect(h.scan.sched.dedupedRows).toBe(1)
     await h.clk.advance(REPEAT_ROWS_MS)
-    h.state.frame = fp(150)
+    h.state.frame = fp(30)
     expect(await h.scan.tick()).toMatchObject({ sent: 'rows' }) // 滿 10 秒照送一次
     h.state.lines = []
-    h.state.frame = fp(30)
+    h.state.frame = fp(150)
     await h.scan.tick()
     expect(await h.scan.tick()).toMatchObject({ sent: 'empty' })
-    h.state.lines = [{ text: '1x 崇高 石', x: 1010, y: 300, w: 80, h: 20 }]
+    h.state.lines = [TITLE, { text: '1x 崇高 石', x: 1010, y: 300, w: 80, h: 20 }]
     h.state.frame = fp(200)
     expect(await h.scan.tick()).toMatchObject({ sent: 'rows' }) // 與 empty 之前同一份列,照送
     h.env.gameActive = false
@@ -776,7 +984,7 @@ describe('共用定位 OCR / tick 不重入 / 相同結果不重送', () => {
     expect(await h.scan.tick()).toMatchObject({ sent: 'rows' })
     // 畫面沒變 → 不 OCR、不送
     expect(await h.scan.tick()).toMatchObject({ kind: 'unchanged' })
-    h.state.frame = fp(90) // 畫面變了但 OCR 結果一樣 → 去重
+    h.state.frame = fp(20) // 畫面變了但 OCR 結果一樣 → 去重
     expect(await h.scan.tick()).toMatchObject({ sent: null, deduped: true })
     expect(h.events).toHaveLength(1)
     h.scan.resendRows()
@@ -788,7 +996,7 @@ describe('共用定位 OCR / tick 不重入 / 相同結果不重送', () => {
     expect(h.events.filter(e => e.reason === 'rows')).toHaveLength(2)
     expect(h.events[1].rows).toEqual(h.events[0].rows)
     // 之後恢復去重
-    h.state.frame = fp(120)
+    h.state.frame = fp(30)
     expect(await h.scan.tick()).toMatchObject({ sent: null, deduped: true })
   })
 })

@@ -1,6 +1,8 @@
 import {
   CLIENT_STRINGS as _$,
   CLIENT_STRINGS_REF as _$REF,
+  GRANTED_SKILLS_BY_NAME,
+  STAT_BY_REF,
   STAT_BY_MATCH_STR,
   StatBetter,
   TRADE_STAT_BY_MATCH_STR,
@@ -287,6 +289,19 @@ export function tryParseTranslation(
       roll,
     };
   }
+  // exile-appraiser: 1.0 進階複製在帶入的名稱後加不帶資訊的「(...)」(GitHub issue #124,同 PoE1 3.30)→ 逐字比不到時去掉再比一次
+  if (stat.string.includes("(...)")) {
+    const plain = stat.string.replace(/ ?\(\.\.\.\)/g, "");
+    // 先查帶標記的進階寫法(索引的 \0 鍵;隨機基石「Vaal Pact(...)」不會落到獨立基石),再當成一般句
+    for (const string of [`\0${plain}`, plain]) {
+      const found = tryParseTranslation(
+        { ...stat, string },
+        modType,
+        itemCategory,
+      );
+      if (found) return found;
+    }
+  }
   if (backupParsedStat) {
     backupParsedStat.roll = parseRoll(
       { stat: backupParsedStat.stat, matcher: backupParsedStat.translation },
@@ -295,6 +310,66 @@ export function tryParseTranslation(
     );
     return backupParsedStat;
   }
+  return grantedSkillStat(stat, modType);
+}
+
+const GRANTED_LEVEL = /^(?:等級|Level) (\d+)(?:\((\d+)-(\d+)\))? (.+)$/;
+
+/**
+ * exile-appraiser(2026-12-19,GitHub issue #161 #163 #164):「賦予技能: 等級 N <技能名>」逐字比不到時,依句型 + GGPK 技能名稱表認。
+ * 交易站 id = `skill.<GGPK 技能 Id>`;stats.ndjson 已有那個技能(譯名過期等)→ 用它的 id,否則用表裡同名技能的全部 Id。
+ * 沒有等級的(陷阱、招架)交易站沒有 id → 只解析。技能名不在表裡 = 仍是未解析(不吞掉,才有人回報)。
+ * 只收獨立的賦予技能段(ModifierType.Skill);傳奇詞綴裡的「賦予技能: X」交易站是 explicit id,推不出來。
+ */
+function grantedSkillStat(
+  stat: StatString,
+  modType: ModifierType,
+): ParsedStat | undefined {
+  if (modType !== ModifierType.Skill || !stat.string.startsWith(_$.GRANTS_SKILL))
+    return;
+  const rest = stat.string.slice(_$.GRANTS_SKILL.length);
+  const m = GRANTED_LEVEL.exec(rest);
+  const name = (m ? m[4] : rest).trim();
+  const skills =
+    GRANTED_SKILLS_BY_NAME.get(name) ??
+    GRANTED_SKILLS_BY_NAME.get(name.replace(/ ?[(（][^()（）]*[)）]$/, ""));
+  if (!skills) return;
+
+  const refOf = (en: string) => `${_$REF.GRANTS_SKILL}${m ? "Level # " : ""}${en}`;
+  const known = skills
+    .map((s) => ({ ref: refOf(s.en), row: STAT_BY_REF(refOf(s.en)) }))
+    .find(({ ref, row }) => row?.ref === ref)?.row;
+  const translation: StatMatcher = {
+    string: m
+      ? `${stat.string.slice(0, _$.GRANTS_SKILL.length + rest.indexOf(m[1]))}# ${name}`
+      : stat.string,
+  };
+  const level = m && Number(m[1]);
+  return {
+    stat: {
+      ref: known?.ref ?? refOf(skills[0].en),
+      better: StatBetter.PositiveRoll,
+      matchers: [translation],
+      trade: {
+        ids:
+          known?.trade.ids ??
+          (m
+            ? { [ModifierType.Skill]: skills.flatMap((s) => s.ids.map((id) => `skill.${id}`)) }
+            : null),
+      },
+    } as Stat,
+    translation,
+    roll:
+      level == null
+        ? undefined
+        : {
+            unscalable: stat.unscalable,
+            dp: false,
+            value: level,
+            min: m![2] ? Number(m![2]) : level,
+            max: m![3] ? Number(m![3]) : level,
+          },
+  };
 }
 
 function parseRoll(

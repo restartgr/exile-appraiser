@@ -815,6 +815,28 @@ export function planItems ({ enItems, baseOld, baseNew, tradeStatic }) {
 }
 
 /**
+ * 規則 38(2026-12-18):大宗兌換代碼跟著交易站 `/api/trade/data/static`(同 PoE2 規則 P15)。
+ * 代碼不在清單裡,`/exchange` 回 400「No valid exchange `want` tags were found.」、整件查不到
+ * (資料從 Awakened PoE Trade 帶來的阿茲里碎片 `grie`、Ducat、部分 Astrolabe、3.30 移除的聖甲蟲)。
+ * 過期的代碼:清單有同名物品就換成它的代碼,沒有就拿掉(`exchangeable` 留著 → 改走一般搜尋)。
+ * 傳奇不處理;沒有代碼的列不在這裡補(補了會把一般搜尋改成大宗兌換,行為改變另外決定)。
+ * 以過期的代碼為鍵(不是 refName):同名另一列的有效代碼不會被一起拿掉;同名多筆取第一筆(同規則 2 的 staticByText)。
+ * @returns {Record<string, string | null>} 過期代碼 → 新代碼(null = 拿掉)
+ */
+export function planTradeTags ({ enItems, tradeStatic }) {
+  const entries = tradeStatic.filter(e => e.id !== 'sep')
+  const ids = new Set(entries.map(e => e.id))
+  const byText = new Map()
+  for (const e of entries) if (!byText.has(e.text)) byText.set(e.text, e.id)
+  /** @type {Record<string, string | null>} */ const out = {}
+  for (const r of enItems) {
+    if (r.namespace === 'UNIQUE' || !r.tradeTag || ids.has(r.tradeTag)) continue
+    out[r.tradeTag] = byText.get(r.refName) ?? null
+  }
+  return out
+}
+
+/**
  * 規則 6:交易站新上架的傳奇(名稱專案完全沒有的才加;同名換底材的舊版變體不處理)。
  * 繁中名取 GGPK words(英文名對到恰好一個繁中名),底材必須已在資料裡;否則拒收。
  * @returns {{ adds: any[], rejects: any[] }}
@@ -1449,6 +1471,7 @@ export function planTimelessJewels ({ zhStats, enStats = [], ggpkNew, conquerors
   const zhByRef = byRef(zhStats)
   const enByRef = byRef(enStats)
   const tradeOf = new Map(tradeStats.filter(e => e.id.startsWith('explicit.pseudo_timeless_jewel_')).map(e => [e.text, e.id]))
+  const usedIds = new Set([...eachStat(enStats), ...eachStat(zhStats)].flatMap(s => allIds(s)))
   const adds = []
   const newStats = []
   const rejects = []
@@ -1473,7 +1496,9 @@ export function planTimelessJewels ({ zhStats, enStats = [], ggpkNew, conquerors
     const zhMatcher = { string: fill(t.zh, zhNames[0], faction.zh), advanced: fill(t.zh, `${zhNames[0]}(...)`, faction.zh) }
     const enMatcher = faction.en && { string: fill(t.en, shown, faction.en), advanced: fill(t.en, `${shown}(...)`, faction.en) }
     if (!zhStat && !enByRef.has(ref)) {
-      if (tradeOf.has(ref) && enMatcher) newStats.push({ ref, better: 0, en: [enMatcher], zh: [zhMatcher], ids: { explicit: [tradeOf.get(ref)] } })
+      // 交易站改了名字、id 不變(2026-12-09 交易站 ahuana id 的文字由 Ahuana 改成 Mazcotl):那個 id 已經掛在別列 = 不是新征服者,不新增
+      // (Ahuana 那列已有 Mazcotl 寫法;新增會變成兩列同句同 id)
+      if (tradeOf.has(ref) && enMatcher && !usedIds.has(tradeOf.get(ref))) newStats.push({ ref, better: 0, en: [enMatcher], zh: [zhMatcher], ids: { explicit: [tradeOf.get(ref)] } })
       continue
     }
     for (const [lang, stat, matcher] of /** @type {const} */ ([['cmn-Hant', zhStat, zhMatcher], ['en', enByRef.get(ref), enMatcher]])) {
@@ -1583,9 +1608,15 @@ export function planFixedCase ({ enStats, ggpkNew }) {
  * 交易站沒有單職業的 id,而合併 id 的數值對不上單一欄位)。
  * 否則表頭那行認不得、第二行會被當成通用詞綴(攻擊偷取生命、暴擊率…)送出錯的 id。
  * 條件:同一組(stat ids + 描述檔)有合併寫法(每個欄位都是 #、至少 3 個 stat)且資料有這句;單欄寫法 = 恰一個 #、其餘 0。
+ *
+ * 同一套「只解析、不送查詢」也收描述只有「{0}」、名稱查表的 stat(2026-12-09 GitHub issue #90 釣竿「海妖蠕蟲之餌(...)」):
+ * 釣竿的魚餌(`fishing_lure_type` → `fishingluretypes`)與魚鉤(`fishing_hook_type` → `fishinghooktypes`),每個名稱一列。
+ * 交易站沒有這兩個 stat 的 id(2026-12-09 查國際服 /api/trade/data/stats)。名稱來自 dump_ggpk.py 的 `lookupNames`;
+ * 那邊是空的(魚鉤表不在 ggpk_zh.sqlite)才用 `LOOKUP_NAME_FALLBACK`。GGPK 沒有繁中名 = 繁中客戶端照印英文名(推論,沒有實機樣本)。
+ * @param {{ enStats: any[], zhStats: any[], ggpkNew: any[], lookups?: Record<string, Array<{ en: string, zh?: string | null }>>, fallback?: Record<string, Array<{ en: string, zh?: string | null }>> }} input
  * @returns {{ newStats: any[], rejects: any[] }}
  */
-export function planSplitStats ({ enStats, zhStats, ggpkNew }) {
+export function planSplitStats ({ enStats, zhStats, ggpkNew, lookups = {}, fallback = LOOKUP_NAME_FALLBACK }) {
   const rows = ggpkNew.filter(r => r.key.split('|').includes('stat_descriptions.txt')).map(r => {
     const parts = r.key.split('|')
     const file = parts.findIndex(p => p.endsWith('.txt'))
@@ -1610,7 +1641,31 @@ export function planSplitStats ({ enStats, zhStats, ggpkNew }) {
       newStats.push({ ref: en, better: betterOf(en), en: [{ string: en }], zh: [{ string: zh }], ids: { explicit: [] } })
     }
   }
+  for (const r of rows) {
+    if (r.en !== '{0}' || r.conds.join(' ') !== '#') continue
+    const names = lookups[r.ids]?.length ? lookups[r.ids] : fallback[r.ids]
+    // 沒有名稱表的(星團珠寶天賦 local_jewel_expansion_passive_node_index 另有規則處理)略過
+    if (!names) continue
+    for (const n of names) {
+      const en = exactKey(n.en)
+      const zh = exactKey(n.zh || n.en)
+      if (known.has(cmpKey(en))) continue
+      if (zhKnown.has(cmpKey(zh))) { rejects.push({ reason: '繁中已是別條詞綴的寫法', ref: en }); continue }
+      known.add(cmpKey(en))
+      zhKnown.add(cmpKey(zh))
+      newStats.push({ ref: en, better: betterOf(en), en: [{ string: en }], zh: [{ string: zh }], ids: { explicit: [] } })
+    }
+  }
   return { newStats, rejects }
+}
+
+/**
+ * 規則 34 的「{0}」名稱表,ggpk_zh.sqlite 沒有那張表時的後備:
+ * 魚鉤 `fishinghooktypes`(本機 Supabase poe1.ggpk_row version 6 = 3.30.0e,Index 1–4;沒有繁中檔)。
+ * 類型掃描(dump-type-sweep.mjs 讀同一張表)組出的釣竿句子會逐句驗證解析;season-data.test.ts `FISHING_NAMES` 另列一份。
+ */
+export const LOOKUP_NAME_FALLBACK = {
+  fishing_hook_type: ['Karui Stone Hook', 'Ezomyte Shell Hook', 'Vaal Soul Hook', 'Eternal Iron Hook'].map(en => ({ en, zh: null }))
 }
 
 /**
@@ -1624,7 +1679,8 @@ export function planSplitStats ({ enStats, zhStats, ggpkNew }) {
 export function planDropNoIdStats ({ enStats, keep = [] }) {
   const skip = new Set(keep)
   return {
-    drop: [...statsByRef(enStats)].filter(([ref, list]) => !skip.has(ref) && list.every(s => !allIds(s).length) &&
+    // 類型鍵還在(空清單)= 交易站拿掉 id 後刻意留著只解析的列,不刪(2026-12-17)
+    drop: [...statsByRef(enStats)].filter(([ref, list]) => !skip.has(ref) && list.every(s => !Object.keys(s.trade?.ids ?? {}).length) &&
       list.some(s => s.fromAreaMods || /\bScarabs?\b/.test(ref))).map(([ref]) => ref)
   }
 }
@@ -1997,13 +2053,17 @@ function applyStatPlanNoMerge (fileText, lang, { adds = [], replace = {}, remove
         if (!m.superseded && /[A-Za-z]{3}/.test(m.string) && !/[^\x00-\x7f]/.test(m.string)) { m.superseded = true; changed = true }
       }
     }
+    const emptied = []
     for (const [type, ids] of Object.entries(stat.trade?.ids ?? {})) {
       const next = uniq(ids.filter(id => !gone.has(id)).map(id => replace[id] ?? id))
       if (next.length === ids.length && next.every((id, i) => id === ids[i])) continue
       if (next.length) stat.trade.ids[type] = next
-      else delete stat.trade.ids[type]
+      else { delete stat.trade.ids[type]; emptied.push(type) }
       changed = true
     }
+    // 整列一個 id 都不剩 → 清空的類型留下空清單(2026-12-17,同 PoE2 規則 P4 / PoE1 規則 34):解析器看類型鍵在不在決定認不認得,
+    // 刪鍵 = 詞綴變未解析;空清單 = 認得、不送查詢(3.30.0.9 交易站拿掉瑪文邀請 / 祭壇鑰匙固定詞綴的 id)。還有別的類型有 id 時照舊刪鍵
+    if (emptied.length && !allIds(stat).length) for (const type of emptied) stat.trade.ids[type] = []
     const attach = (byType, accept = (/** @type {string} */ _id) => true) => {
       for (const [type, ids] of Object.entries(byType)) {
         for (const id of ids) {
@@ -2031,9 +2091,9 @@ function applyStatPlanNoMerge (fileText, lang, { adds = [], replace = {}, remove
  * 套用物品計畫(renames / adds)到一份 items.ndjson 文字
  * @param {string} fileText
  * @param {'en' | 'cmn-Hant'} lang
- * @param {{ renames?: any[], adds?: any[], uniques?: any[], bases?: any[], gems?: any[], zhNames?: any[], builds?: any[] }} [plan]
+ * @param {{ renames?: any[], adds?: any[], uniques?: any[], bases?: any[], gems?: any[], zhNames?: any[], builds?: any[], tags?: Record<string, string | null> }} [plan]
  */
-export function applyItemPlan (fileText, lang, { renames = [], adds = [], uniques = [], bases = [], gems = [], zhNames = [], builds = [] } = {}) {
+export function applyItemPlan (fileText, lang, { renames = [], adds = [], uniques = [], bases = [], gems = [], zhNames = [], builds = [], tags = /** @type {Record<string, string | null>} */ ({}) } = {}) {
   let warrant // 既有的契約書列,新流派的契約書照它抄欄位
   const warrantTypes = new Set()
   const zhName = new Map(lang === 'cmn-Hant' ? zhNames.map(z => [`${z.namespace ?? 'UNIQUE'}|${z.refName}`, z.zh]) : [])
@@ -2049,6 +2109,13 @@ export function applyItemPlan (fileText, lang, { renames = [], adds = [], unique
       item.tradeTag = r.tradeTag
     }
     have.add(item.refName)
+    let tagged = false
+    if (item.namespace !== 'UNIQUE' && item.tradeTag && Object.hasOwn(tags, item.tradeTag)) {
+      const to = tags[item.tradeTag]
+      if (to === null) delete item.tradeTag
+      else item.tradeTag = to
+      tagged = true
+    }
     if (item.refName === 'Mercenary Warrant') { warrant ??= item; warrantTypes.add(item.tradeType) }
     if (item.namespace === 'GEM') gemIcon.set(item.refName, item.icon)
     const z = zhName.get(`${item.namespace}|${item.refName}`)
@@ -2056,7 +2123,7 @@ export function applyItemPlan (fileText, lang, { renames = [], adds = [], unique
       item.name = z
       return true
     }
-    return Boolean(r)
+    return Boolean(r) || tagged
   })
   const fresh = adds.filter(a => !have.has(a.refName)).map(a => ({
     name: nameOf(a.refName, a.zh), refName: a.refName, namespace: 'ITEM', tradeTag: a.tradeTag, exchangeable: true, icon: a.icon

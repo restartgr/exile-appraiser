@@ -1,0 +1,171 @@
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { beforeAll, describe, expect, it } from 'vitest'
+import { init } from '@/assets/data'
+import { parseClipboard } from '@/parser'
+import type { ParsedItem } from '@/parser/ParsedItem'
+import { createPresets, createTradeRequest } from '../src/index'
+import { mergeMultiIdGroups } from '@/web/price-check/trade/pathofexile-trade'
+import { setupTests } from './vitest.setup'
+
+/** GitHub issue #150–#160 的 PoE2 實機剪貼簿(繁中客戶端,1.0.0.5)。 */
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+const read = (n: number): ParsedItem => {
+  const r = parseClipboard(fs.readFileSync(path.join(HERE, 'docs', `issue-${n}.cmn-Hant.txt`), 'utf8'))
+  if (r.isErr()) throw new Error(`#${n} 解析失敗:${r.error}`)
+  return r.value
+}
+const unknownOf = (item: ParsedItem): string[] => item.unknownModifiers.map(u => u.text)
+const valuesOf = (item: ParsedItem, ref: string): number[] =>
+  item.statsByType.filter(s => s.stat.ref === ref).flatMap(s => s.sources.map(x => x.contributes?.value ?? (x.stat.roll?.value as number)))
+const opts = { league: 'Standard', realm: 'intl' as const, clientLanguage: 'cmn-Hant' as const, searchStatRange: 10, currency: null, collapseListings: 'api' as const, activateStockFilter: false, merchantOnly: false }
+const requestOf = (item: ParsedItem, presetId?: string) => {
+  const { presets, active } = createPresets(item, opts)
+  const preset = presets.find(p => p.id === (presetId ?? active))!
+  return createTradeRequest(preset as any, item) as any
+}
+
+beforeAll(async () => {
+  setupTests({ language: 'cmn-Hant' })
+  await init('cmn-Hant')
+})
+
+describe('PoE2 GitHub issue #150–#160', () => {
+  // 失敗代表:技能等級被加過時遊戲印的「 (最大等級 N)」(GGPK ItemDisplayGrantsSkillModified)讓賦予技能整行認不得
+  it('#150 #152 破浪者、#160 重革腰帶:「賦予技能: 等級 N X (最大等級 M)」認得、等級照讀', () => {
+    expect(unknownOf(read(150))).toEqual([])
+    expect(valuesOf(read(150), 'Grants Skill: Level # Anchor Drop')).toEqual([16])
+    expect(valuesOf(read(152), 'Grants Skill: Level # Anchor Drop')).toEqual([17])
+    const belt = read(160)
+    expect(unknownOf(belt)).toEqual([])
+    expect(valuesOf(belt, 'Grants Skill: Level # Purity of Ice')).toEqual([16])
+  })
+
+  // 失敗代表:1.0.0.5 遊戲印的碑牌寫法(GGPK 描述檔沒有,實機剪貼簿)認不得
+  it('#151 探險碑牌、#158 輻照碑牌:碑牌詞綴的實機寫法', () => {
+    const exp = read(151)
+    expect(unknownOf(exp)).toEqual([])
+    expect(valuesOf(exp, '#% increased Pack Size in Map')).toEqual([7])
+    expect(valuesOf(exp, 'Map contains #% increased number of Runic Monster Markers')).toEqual([15])
+    const irr = read(158)
+    expect(unknownOf(irr)).toEqual([])
+    expect(valuesOf(irr, 'Map has # additional random Modifier')).toEqual([1])
+  })
+
+  // 失敗代表:「減少」寫法漏了負號(規則 P24),數值讀成正的、查價條件方向相反
+  it('碑牌「減少#%地圖內的怪物群大小」讀成負值', () => {
+    const text = fs.readFileSync(path.join(HERE, 'docs', 'issue-151.cmn-Hant.txt'), 'utf8').replace('增加 7(5-7)% 地圖內的怪物群大小', '減少7%地圖內的怪物群大小')
+    const r = parseClipboard(text)
+    if (r.isErr()) throw new Error(String(r.error))
+    expect(unknownOf(r.value)).toEqual([])
+    expect(valuesOf(r.value, '#% increased Pack Size in Map')).toEqual([-7])
+  })
+
+  // 失敗代表:三組以上的多 id 詞綴(局部 / 全域兩個 id)各自一組 → 匿名查詢回 400 Query is too complex(2026-12-18 實測:兩組可以、三組被拒)
+  it('#153 指揮官護手:啟用的多 id 群組三組以上併成一組(min = 組數),兩組以下照舊', () => {
+    const item = read(153)
+    expect(unknownOf(item)).toEqual([])
+    const base = requestOf(item, 'filters.preset_base_item').query.stats
+    const live = base.filter((g: any) => g.type === 'count' && !g.disabled)
+    expect(live).toHaveLength(1)
+    expect(live[0].value).toEqual({ min: 3 })
+    expect(live[0].filters.map((f: any) => f.id).sort()).toEqual(['explicit.stat_210067635', 'explicit.stat_2144192055', 'explicit.stat_3484657501', 'explicit.stat_53045048', 'explicit.stat_681332047', 'explicit.stat_809229260'])
+    // 偽屬性查法:三組都沒勾(disabled),交易站不算,照舊各自一組
+    const pseudo = requestOf(item, 'filters.preset_pseudo').query.stats
+    expect(pseudo.filter((g: any) => g.type === 'count')).toHaveLength(3)
+  })
+
+  // 失敗代表:門檻只算多 id 群組 —— 交易站算的是全部啟用中的 count 群組(2026-12-18 實測:兩組多 id + 一組空詞綴 count → 400,
+  // 兩組多 id + 一組 not → 200,併成一組 + 空詞綴 → 200)
+  it('#153 門檻看全部啟用中的 count 群組;not 與沒勾的不算;只有一組多 id 可併時不動', () => {
+    const multi = (a: string) => ({ type: 'count' as const, value: { min: 1 }, disabled: false, filters: [{ id: a + 'L' }, { id: a }] })
+    const empty = { type: 'count' as const, value: { min: 1, max: 1 }, disabled: false, filters: [{ id: 'pseudo.pseudo_number_of_empty_prefix_mods' }] }
+    const not = { type: 'not' as const, disabled: false, filters: [{ id: 'x' }] }
+    const and = { type: 'and' as const, filters: [] }
+    const run = (stats: any[], multis: any[]) => { mergeMultiIdGroups(stats, multis); return stats }
+
+    const a = multi('a'), b = multi('b')
+    expect(run([and, empty, a, b], [a, b]).map(g => g.type + (g.value?.min ?? ''))).toEqual(['and', 'count1', 'count2'])
+
+    const c = multi('c'), d = multi('d')
+    expect(run([and, c, d, not], [c, d])).toEqual([and, c, d, not])
+
+    const e = multi('e'), off = { ...multi('f'), disabled: true }
+    expect(run([and, empty, { ...empty }, e, off], [e, off])).toHaveLength(5)
+  })
+
+  // 失敗代表:「範圍內核心天賦也會賦予」組合句只收了增加,減少(數值範圍 5-2)認不得
+  it('#154 時迭綠寶石:「範圍內核心天賦也會賦予 減少#%…」', () => {
+    const item = read(154)
+    expect(unknownOf(item)).toEqual([])
+    expect(valuesOf(item, 'Notable Passive Skills in Radius also grant #% increased Slowing Potency of Debuffs on You')).toEqual([-2])
+  })
+
+  // 失敗代表:繁中客戶端裡還沒翻譯的句子,行尾是英文「— Unscalable Value」,沒去掉就比對不到
+  it('#156 烈焰之擊(台服):英文句 + 英文「— Unscalable Value」也認得', () => {
+    const item = read(156)
+    expect(unknownOf(item)).toEqual([])
+    expect(item.statsByType.some(s => s.stat.ref === 'Every 4 seconds, Recover 4 Life for every # Life Recovery per second from Regeneration')).toBe(true)
+  })
+
+  // 0.8.0 回報時認不得、目前資料已認得(只補樣本);#159 是交易站 HTTP 502(伺服器端),物品本身解析正常
+  it('#157 普洛斯彼羅之幣、#159 灌注箭袋:沒有未解析詞綴', () => {
+    expect(unknownOf(read(157))).toEqual([])
+    expect(unknownOf(read(159))).toEqual([])
+  })
+})
+
+/** GitHub issue #161–#170(0.8.1)。#166–#170 是交易站限流 / HTTP 502,物品本身解析正常,錯誤說明見 renderer/test/trade-error.test.ts。 */
+describe('PoE2 GitHub issue #161–#170', () => {
+  // 失敗代表:資料列早就有這個技能,但繁中名停在暫放的英文 → 惡兆護身符的技能等級查不了
+  it('#161 #163 #164 惡兆護身符:「賦予技能: 等級 18 影蔽防護」認得、送 skill.cloak_of_darkness', () => {
+    for (const n of [161, 163, 164]) {
+      const item = read(n)
+      expect(unknownOf(item)).toEqual([])
+      expect(valuesOf(item, 'Grants Skill: Level # Cloak of Darkness')).toEqual([18])
+      expect(JSON.stringify(requestOf(item))).toContain('skill.cloak_of_darkness')
+    }
+  })
+
+  it('#162 囚籠猛獸、#165 縱火陷阱(舊版回報)與 #166–#170:認得物品、沒有未解析詞綴', () => {
+    for (const n of [162, 165, 166, 167, 168, 169, 170]) expect([n, unknownOf(read(n))]).toEqual([n, []])
+  })
+})
+
+describe('PoE2 GitHub issue #171:交易站以正數記錄的「減少」詞綴(規則 P27)', () => {
+  /** 勾起全部詞綴 → 送出的 id → 值 */
+  const valuesSent = (item: ParsedItem): Record<string, unknown> => {
+    const { presets, active } = createPresets(item, opts)
+    const preset = presets.find(p => p.id === active)! as any
+    for (const s of preset.stats) s.disabled = false
+    const q = createTradeRequest(preset, item) as any
+    return Object.fromEntries(q.query.stats.flatMap((g: any) => g.filters).map((f: any) => [f.id, f.value]))
+  }
+  // 失敗代表:規則 P24 補負號後沒標 inverted,冰緩 / 感電送 max: -44 之類的負數,交易站一定 0 筆(v0.8.1–v0.8.3)
+  it('銅鬚:減少冰緩 / 點燃 / 感電都送正的下限', () => {
+    const item = read(171)
+    expect(unknownOf(item)).toEqual([])
+    const v = valuesSent(item) as Record<string, { min?: number, max?: number }>
+    for (const id of ['explicit.stat_1478653032', 'explicit.stat_1269971728', 'explicit.stat_3801067695']) {
+      expect(v[id]?.min, id).toBeGreaterThan(30)
+      expect(v[id]?.max, id).toBeUndefined()
+    }
+  })
+  // 失敗代表:好詞綴找 ≤(只找到更差的),或壞詞綴找 ≥
+  it('方向:減少詛咒效果 / 加快詛咒啟動找 ≥,更少生命找 ≤', () => {
+    const text = (line: string) => ['物品種類: 戒指', '稀有度: 稀有', '測試 戒環', '紫晶戒指', '--------', '物品等級: 80', '--------', line].join('\r\n')
+    const send = (line: string, id: string) => {
+      const r = parseClipboard(text(line))
+      if (r.isErr()) throw new Error(String(r.error))
+      expect(unknownOf(r.value)).toEqual([])
+      return valuesSent(r.value)[id] as { min?: number, max?: number }
+    }
+    const curse = send('{ 前綴: "測試" }\r\n減少20%你身上的詛咒效果', 'explicit.stat_3407849389')
+    expect(curse.min).toBeGreaterThan(0); expect(curse.max).toBeUndefined()
+    const fast = send('{ 前綴: "測試" }\r\n詛咒啟動速度加快20%', 'explicit.stat_1104825894')
+    expect(fast.min).toBeGreaterThan(0); expect(fast.max).toBeUndefined()
+    const life = send('{ 前綴: "測試" }\r\n20%更少最大生命', 'explicit.stat_1633735772')
+    expect(life.max).toBeGreaterThan(0); expect(life.min).toBeUndefined()
+  })
+})

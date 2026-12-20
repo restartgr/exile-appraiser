@@ -9,6 +9,13 @@
     <filter-name :filters="itemFilters" :item="item" />
     <price-trend :item="item" :filters="itemFilters" />
     <stack-value :filters="itemFilters" :item="item" />
+    <!-- exile-appraiser: 官方通貨交易所每小時成交(2026-12-19) -->
+    <exchange-card
+      game="poe2"
+      :ref-name="item.info.refName"
+      :item-icon="item.info.icon"
+      :item-name="item.info.name"
+    />
     <filters-block
       ref="filtersComponent"
       :filters="itemFilters"
@@ -59,11 +66,12 @@ import { ItemRarity, ItemCategory, ParsedItem } from "@/parser";
 import TradeListing from "./trade/TradeListing.vue";
 import TradeBulk from "./trade/TradeBulk.vue";
 import TradeLinks from "./trade/TradeLinks.vue";
-import { apiToSatisfySearch, getTradeEndpoint } from "./trade/common";
+import { apiToSatisfySearch, makeTradeUrl } from "./trade/common";
 import FiltersBlock from "./filters/FiltersBlock.vue";
 import { createPresets } from "./filters/create-presets";
 import FilterName from "./filters/FilterName.vue";
 import PriceTrend from "./trends/PriceTrend.vue";
+import ExchangeCard from "@/web/price-panel/ExchangeCard.vue";
 import StackValue from "./stack-value/StackValue.vue";
 import {
   CATEGORY_TO_TRADE_ID,
@@ -89,6 +97,7 @@ export default defineComponent({
     FiltersBlock,
     FilterName,
     PriceTrend,
+    ExchangeCard,
     StackValue,
   },
   props: {
@@ -322,7 +331,11 @@ export default defineComponent({
         presets.value.active = id;
       },
       makeTradeLink() {
-        return `https://${getTradeEndpoint()}/trade2/search/poe2/${encodeURIComponent(itemFilters.value.trade.league)}?q=${encodeURIComponent(JSON.stringify(createTradeRequest(itemFilters.value, itemStats.value, props.item)))}`;
+        return makeTradeUrl(
+          "search",
+          itemFilters.value.trade.league,
+          createTradeRequest(itemFilters.value, itemStats.value, props.item),
+        ); // exile-appraiser: 網址改由 core 組
       },
     };
   },

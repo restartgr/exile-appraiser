@@ -110,7 +110,8 @@ describe("真實截圖回歸:runeshape-rewards-02(符形組合,Nx 數量)", () =
   const REWARDS = [
     ["item", "遠古控制符文", "Ancient Rune of Control", 1, null, "currency|Ancient Rune of Control", true],
     ["item", "崇敬積累符文", "Rune of Accumulation", 1, null, "currency|Rune of Accumulation", true],
-    ["item", "崇敬巧技符文", "Rune of Acrobatics", 1, null, "currency|Rune of Acrobatics", true],
+    // 1.0.0.1 崇敬巧技符文(Rune of Acrobatics)改名崇敬解放符文(Rune of Liberation):舊截圖上的舊名對不上,不畫價格
+    ["item", "崇敬巧技符文", null, 1, null, "-", false],
     ["item", "崇敬狩獵符文", "Rune of the Hunt", 1, null, "currency|Rune of the Hunt", true],
     // poe.ninja Expedition 類錄製時(2026-09-30 Forbidden Rites)有等級 13~20 → 等級 18 有自己的價格(沒有的等級不拿別的頂替)
     ["item", "奇術熔劑(等級18)", "Thaumaturgic Flux (Level 18)", 1, 18, "currency|Thaumaturgic Flux (Level 18)", true],
@@ -138,13 +139,14 @@ describe("真實截圖回歸:runeshape-rewards-02(符形組合,Nx 數量)", () =
 
   it("類別:符文 = SoulCore、合金 / 富豪石 / 熔劑 = Currency", () => {
     const rows = matchRunesRows(detailRows(fixture("runeshape-rewards-02")));
-    expect(rows.map((r) => r.category)).toEqual(["SoulCore", "SoulCore", "SoulCore", "SoulCore", "Currency", "Currency", "Currency"]);
+    // 第三列是 1.0.0.1 改名前的舊名(見上),對不上 → 沒有類別
+    expect(rows.map((r) => r.category)).toEqual(["SoulCore", "SoulCore", undefined, "SoulCore", "Currency", "Currency", "Currency"]);
   });
 });
 
 describe("列格式解析 parseRuneRow", () => {
-  it("數量前綴:1x / lx / Ix / 1 × / 3X / 12x;沒有前綴 = 1", () => {
-    for (const [t, q] of [["1x 富豪石", 1], ["lx 富豪石", 1], ["Ix 富豪石", 1], ["1 × 富豪石", 1], ["3X富豪石", 3], ["12x 富豪石", 12], ["富豪石", 1]] as const) {
+  it("數量前綴:1x / lx / Ix / 1 × / 1ㄨ(#98)/ 3X / 12x;沒有前綴 = 1", () => {
+    for (const [t, q] of [["1x 富豪石", 1], ["lx 富豪石", 1], ["Ix 富豪石", 1], ["1 × 富豪石", 1], ["1 ㄨ 富豪石", 1], ["1乂富豪石", 1], ["3X富豪石", 3], ["12x 富豪石", 12], ["富豪石", 1]] as const) {
       const p = parseRuneRow(t);
       expect([p.kind, p.name, p.quantity], t).toEqual(["item", "富豪石", q]);
       expect(p.prefixed, t).toBe(t !== "富豪石");
@@ -269,12 +271,12 @@ describe("配方結果(GGPK expedition2recipes → data/poe2/runeshape/recipes.j
   const row = (text: string, y = 0): RuneshapeOcrRow => ({ text, x: 100, y, w: 200, h: 20 });
   const file = JSON.parse(fs.readFileSync(path.join(__dirname, "../../../data/poe2/runeshape/recipes.json"), "utf8")) as RuneshapeRecipesFile;
 
-  it("資料:29 筆、schema 1、記 GGPK 版本;[Rarity|X] 標記剝成 X", () => {
+  it("資料:30 筆、schema 1、記 GGPK 版本;[Rarity|X] 標記剝成 X", () => {
     expect(file.schema).toBe(1);
-    expect(file.recipes).toHaveLength(29);
+    expect(file.recipes).toHaveLength(30);
     expect(file.source.table).toBe("expedition2recipes");
     expect(file.source.ggpkVersion).toMatch(/^\d+\.\d+/);
-    expect(RUNESHAPE_RECIPES?.recipes).toHaveLength(29);
+    expect(RUNESHAPE_RECIPES?.recipes).toHaveLength(30);
     for (const r of file.recipes) {
       expect(r.zhPlain, r.id).not.toMatch(/[[\]|]/);
       expect(r.enPlain, r.id).not.toMatch(/[[\]|]/);
@@ -282,7 +284,7 @@ describe("配方結果(GGPK expedition2recipes → data/poe2/runeshape/recipes.j
     expect(file.recipes.find((r) => r.id === "3SlotUniqueBodyArmour1")).toMatchObject({ zh: "[Rarity|傳奇]胸甲", zhPlain: "傳奇胸甲", enPlain: "Unique Body Armour" });
   });
 
-  it("29 筆 round-trip:繁中泛稱當 OCR 列 → recipe、refName = 英文、無 ninja 鍵、數量 1", () => {
+  it("30 筆 round-trip:繁中泛稱當 OCR 列 → recipe、refName = 英文、無 ninja 鍵、數量 1", () => {
     const rows = matchRunesRows(file.recipes.map((r, i) => row(r.zhPlain, i * 30)));
     expect(rows.map((r) => [r.kind, r.refName, r.recipeId, r.match, r.quantity, r.ninjaKey, r.unpriced])).toEqual(
       file.recipes.map((r) => ["recipe", r.enPlain, r.id, "exact", 1, null, "recipe"]),
@@ -381,5 +383,24 @@ describe("面板定位 locateRunePanel", () => {
     const top = locateRunePanel(lines.slice(0, 2), { x: 0, y: 0, w: 2000, h: 1000 })!;
     expect(top.crop.x).toBe(0);
     expect(top.crop.y).toBe(0);
+  });
+});
+
+describe("2026-12-19 使用者記錄:標題列與讀錯的短名稱", () => {
+  const rows = (...texts: string[]) => matchRunesRows(texts.map((text, i) => ({ text, x: 400, y: 20 + i * 56, w: 160, h: 20 })));
+  it("兩列的窄面板:標題右緣跟列對齊也不畫徽章", () => {
+    const r = rows("符 形 組 合", "lx 奇術熔劑(等級18)", "3x 富豪石");
+    expect(r.map((x) => [x.refName ?? null, x.offPanel ?? false])).toEqual([[null, true], ["Thaumaturgic Flux (Level 18)", false], ["Regal Orb", false]]);
+  });
+  it.each([
+    ["3x 崇咼石", "Exalted Orb", 3], ["1× 崇局石", "Exalted Orb", 1], ["lx 高階畐豪石", "Greater Regal Orb", 1], ["lx 局階混沌石", "Greater Chaos Orb", 1],
+    ["2x 畐彖石", "Regal Orb", 2], ["lx 決心符文刁", "Resolve Rune", 1], ["lx 虚空熔劑·", "Void Flux", 1], ["1丶 點金石Ⅱ、", "Orb of Alchemy", 1],
+  ])("%s → %s", (text, ref, qty) => {
+    const [r] = rows(text);
+    expect([r.refName, r.quantity]).toEqual([ref, qty]);
+  });
+  it("有前綴但真的認不得 → 仍標出來(不是面板外)", () => {
+    const [r] = rows("lx 完全不存在的獎勵名稱");
+    expect([r.refName, r.offPanel]).toEqual([undefined, undefined]);
   });
 });
