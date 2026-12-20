@@ -15,9 +15,11 @@
  * 兩種語言的索引各讀一次、各自快取;省略 = 繁中(改版前的行為)。
  */
 import type { RevealScanEvent } from '@ipc/types'
-import { findPanelHits, locatePanel, type LocateIndex, type PanelHitsDiag } from '../../../poe2/src/desecration/ocr-locate'
+import { findPanelHits, linesMissingNumber, locatePanel, mergeReread, type LocateIndex, type PanelHitsDiag } from '../../../poe2/src/desecration/ocr-locate'
 import { GROUP_GAP_RATIO, type OcrTextLang, type OcrTextLine } from '../../../poe2/src/desecration/ocr-text'
-import { PanelScan, type PanelDetector, type PanelScanDeps } from './panel-scan'
+import { panelAnchorArea, panelAnchorScore } from '../../../poe2/src/desecration/panel-veto'
+import { unionRect } from '../../../poe2/src/runeshape/row-format'
+import { PanelScan, type PanelClassify, type PanelDetector, type PanelScanDeps } from './panel-scan'
 
 /** 至少這麼多行「像詞綴」才算有面板(與兩段式辨識的 `checkRegion` 同判準) */
 export const REVEAL_MIN_HITS = 2
@@ -39,6 +41,8 @@ export function modGroupCount (hits: OcrTextLine[]): number {
   return groups
 }
 
+const panelLike = (c: PanelClassify) => c.found || c.confirm != null
+
 /**
  * `load(lang)` 觸發讀取該語言的模板索引(每種語言只讀一次);`textLang()` = 目前的 OCR 文字語言(省略 = 繁中)。
  * `ready()` 讀好目前語言的索引;`locate` / `classify` 用目前語言的索引(還沒讀 / 讀不到 = 沒有面板)。
@@ -49,7 +53,7 @@ export function createRevealDetector (
 ): PanelDetector {
   const indexes = new Map<OcrTextLang, LocateIndex>()
   const current = (): LocateIndex | null => indexes.get(textLang()) ?? null
-  return {
+  const detector: PanelDetector = {
     tag: '[reveal-scan]',
     ready: async () => {
       const lang = textLang()
@@ -70,15 +74,30 @@ export function createRevealDetector (
       const diag: PanelHitsDiag = { vetoes: [] }
       const panel = index ? findPanelHits(lines, index, diag) : null
       const hits = panel?.hits.length ?? 0
-      const found = hits >= REVEAL_MIN_HITS && modGroupCount(panel!.hits) >= REVEAL_MIN_GROUPS
-      const out: { found: boolean, hits: number, rows: typeof lines, veto?: string } = { found, hits, rows: found ? lines : [] }
+      const shaped = hits >= REVEAL_MIN_HITS && modGroupCount(panel!.hits) >= REVEAL_MIN_GROUPS
+      // 2026-12-19:還要看得到「靈魂之井」標題或「確認」鈕;×3 有時兩個都讀不到(body-armour-01)→ 以較小倍率另讀一次
+      const lang = textLang()
+      const anchored = (ls: OcrTextLine[]) => [panel!.hits, ...panel!.groups].some(g => panelAnchorScore(g, ls, lang) > 0)
+      const found = shaped && anchored(lines)
+      const out: PanelClassify = { found, hits, rows: found ? lines : [] }
+      if (shaped) out.key = panel!.hits.map(l => l.text.replace(/\s+/g, '')).join('|')
+      if (shaped && !found) {
+        out.confirm = { rows: lines, rect: unionRect(panel!.groups.map(panelAnchorArea)), scales: [2, 1], test: anchored, why: '附近沒有「靈魂之井」標題或「確認」' }
+      }
       const v = diag.vetoes[0]
-      if (!found && v) out.veto = `${v.kind}(${v.detail.replace(/\s+/g, '')})`
+      if (!shaped && v) out.veto = `${v.kind}(${v.detail.replace(/\s+/g, '')})`
       return out
+    },
+    // GitHub issue #121:×3 偶爾漏掉數字(「+34最大能量護盾」→「+最大能量護盾」),×1 讀得到
+    reread: (lines) => {
+      const index = current()
+      const count = index && panelLike(detector.classify(lines)) ? linesMissingNumber(lines, index).length : 0
+      return count ? { count, merge: alt => mergeReread(lines, alt, index!) } : null
     },
     activity: '辨識',
     pauseOnPricePanel: false
   }
+  return detector
 }
 
 export interface RevealScanDeps extends Omit<PanelScanDeps, 'send'> {

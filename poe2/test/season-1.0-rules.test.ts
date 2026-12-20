@@ -1,0 +1,518 @@
+import { describe, expect, it } from 'vitest'
+import { planItemNames, planNewItems, forgedBases, exchangeOnlyItems, siblingIcon, applyItemPlan, renameItemDropIds, applyAllocates, planAllocates, planSameHashIds, stripGgpkMarkup, planGeneric, pyDumps, planPrefixedTexts, planNewTradeStats, applyNewTradeStats, applyZhStatFixes, ggpkForSharedRules, planUntranslated, planTwTexts, withNameRange, planTradeStatic, planParseOnly, applyAffinities, promoteTranslated, applyHomonyms, planRadiusForms, applyMissingNegate } from '../../scripts/poe2-season/lib.mjs'
+import { toMatcherText, cmpKey, betterOf, planNewStats } from '../../scripts/poe1-season/lib.mjs'
+
+/** 2026-12-11 PoE2 1.0.0.1 開季加的賽季規則(P6 / P7 / P8、同雜湊補 id、GGPK 標記、相關物品改名),合成輸入。 */
+const item = (refName: string, extra: any = {}) => ({ name: refName, refName, namespace: 'ITEM', icon: 'x', tags: [], craftable: { category: 'Boots' }, w: 2, h: 2, ...extra })
+const zh = (r: any, name: string) => ({ ...r, name })
+const ggpk = (old: Record<string, [string, string]>, now: Record<string, [string, string]>, extra: any = {}) => {
+  const m = (o: Record<string, [string, string]>) => Object.fromEntries(Object.entries(o).map(([k, [en, z]]) => [k, { en, zh: z }]))
+  return { bases: { old: m(old), new: m(now) }, words: { old: {}, new: {} }, info: {}, ...extra }
+}
+
+describe('planItemNames(規則 P6:物品名稱跟著 GGPK)', () => {
+  it('同一個 Metadata Id 改名 → 兩語改名;已是新版名字(含同英文名的第二個譯名)不動', () => {
+    const g = ggpk(
+      { A: ['Steeltoe Boots', '鐵趾長靴'], B: ['Studded Boots', '鑲釘長靴'] },
+      { A: ['Studded Boots', '鉚釘長靴'], B: ['Studded Boots', '鑲釘長靴'] })
+    const items = [item('Steeltoe Boots'), item('Studded Boots')]
+    const r = planItemNames({ items, zhItems: [zh(items[0], '鐵趾長靴'), zh(items[1], '鑲釘長靴')], ggpk: g, tradeUniques: new Set() })
+    expect([...r.edits]).toEqual([[0, { refName: 'Studded Boots', zh: '鉚釘長靴' }]])
+    // 改完重跑不再動(互換 / 同名兩譯名不會來回翻)
+    const after = [item('Studded Boots'), item('Studded Boots')]
+    expect(planItemNames({ items: after, zhItems: [zh(after[0], '鉚釘長靴'), zh(after[1], '鑲釘長靴')], ggpk: g, tradeUniques: new Set() }).edits.size).toBe(0)
+  })
+
+  it('改名後撞到既有的列 → 不換、列在 merged', () => {
+    const g = ggpk({ A: ['Fire Penetration I', '火焰穿透 I'], B: ['Elemental Penetration', '元素穿透'] },
+      { A: ['Elemental Penetration', '元素穿透'], B: ['Elemental Penetration', '元素穿透'] })
+    const items = [item('Elemental Penetration'), item('Fire Penetration I')]
+    const r = planItemNames({ items, zhItems: [zh(items[0], '元素穿透'), zh(items[1], '火焰穿透 I')], ggpk: g, tradeUniques: new Set() })
+    expect(r.edits.size).toBe(0)
+    expect(r.merged).toHaveLength(1)
+  })
+})
+
+describe('planNewItems(規則 P7:交易站有、資料沒有的底材)', () => {
+  it('英文在 GGPK 新版唯一 → 補一列,category 由同物品種類的既有列投票', () => {
+    const g = ggpk({}, { A: ['Old Boots', '舊靴'], N: ['New Boots', '新靴'] },
+      { info: { A: { cls: 'Boots', w: 2, h: 2, tags: ['t'] }, N: { cls: 'Boots', w: 2, h: 2, tags: ['t'] } } })
+    const r = planNewItems({ items: [item('Old Boots')], ggpk: g, tradeItems: [{ id: 'armour', entries: [{ type: 'Old Boots' }, { type: 'New Boots' }] }] })
+    expect(r.rows.map(x => [x.en.refName, x.zh.name, x.en.craftable])).toEqual([['New Boots', '新靴', { category: 'Boots' }]])
+    expect(r.rows[0].en.icon).toBe('%NOT_FOUND%')
+  })
+
+  it('規則 P26:通貨交易所有、交易站清單沒有的物品也補;帶等級的沿用同系列圖示', () => {
+    const cls = { cls: 'StackableCurrency', w: 1, h: 1, tags: [] }
+    const g = ggpk({}, { A: ['Flux (Level 8)', '熔劑（等級8）'], B: ['Flux (Level 7)', '熔劑（等級7）'], C: ['Mark of Silas', '賽拉斯之印'] }, { info: { A: cls, B: cls, C: cls } })
+    const items = [{ ...item('Flux (Level 8)'), icon: 'flux.png' }]
+    const entries = exchangeOnlyItems({ 'Flux (Level 8)': ['a'], 'Flux (Level 7)': ['b'], 'Mark of Silas': ['c'] }, items)
+    expect(entries.map(e => e.type)).toEqual(['Flux (Level 7)', 'Mark of Silas'])
+    const r = planNewItems({ items, ggpk: g, tradeItems: [{ id: 'currency', entries }] })
+    expect(r.rows.map(x => x.zh.name)).toEqual(['熔劑（等級7）', '賽拉斯之印'])
+    expect(siblingIcon('Flux (Level 7)', items)).toBe('flux.png')
+    expect(siblingIcon('Mark of Silas', items)).toBeUndefined()
+  })
+
+  it('GGPK 還沒有繁中名 → 繁中列用英文名(不寫 null)', () => {
+    const g = ggpk({}, { A: ['Old Boots', '舊靴'], N: ['New Boots', null as any] }, { info: { A: { cls: 'Boots', w: 2, h: 2, tags: [] }, N: { cls: 'Boots', w: 2, h: 2, tags: [] } } })
+    const r = planNewItems({ items: [item('Old Boots')], ggpk: g, tradeItems: [{ id: 'armour', entries: [{ type: 'New Boots' }] }] })
+    expect(r.rows.map(x => x.zh.name)).toEqual(['New Boots'])
+  })
+
+  it('規則 P17:符鍛 / 符煉底材不等交易站就補;同一個英文名有兩個繁中名 → 各一列;其他沒上架的底材不收', () => {
+    const info = Object.fromEntries(['A', 'F', 'V1', 'V2', 'C'].map(k => [k, { cls: 'Boots', w: 2, h: 2, tags: [] }]))
+    const g = ggpk({}, { A: ['Old Boots', '舊靴'], F: ['Runeforged Old Boots', '符鍛舊靴'], V1: ['Runemastered Old Boots', '符鍛老靴'], V2: ['Runemastered Old Boots', '符煉老靴'], C: ['Golden Caligae', '黃金纏鞋'] }, { info })
+    const entries = forgedBases(g)
+    expect(entries.map(e => e.type)).toEqual(['Runeforged Old Boots', 'Runemastered Old Boots'])
+    const r = planNewItems({ items: [item('Old Boots')], ggpk: g, tradeItems: [{ id: 'armour', entries }] })
+    expect(r.rejects).toEqual([])
+    expect(r.rows.map(x => x.zh.name)).toEqual(['符鍛舊靴', '符鍛老靴', '符煉老靴'])
+  })
+
+  it('規則 P8:同名天賦以圖 id 分辨繁中', () => {
+    const enStats = [{ ref: 'Allocates #', matchers: [], trade: { ids: { enchant: ['enchant.stat_1'] } } }]
+    const r = planAllocates({ enStats, tradeStats: [{ id: 'enchant.stat_1|7', text: 'Allocates Strike True' }], passives: { 'Strike True': null }, passiveIds: { 7: { en: 'Strike True', zh: '打的好' } } })
+    expect(r.adds.map(a => a.matcher)).toEqual([{ string: 'Allocates Strike True', value: 7 }, { string: '配置打的好', value: 7 }])
+  })
+})
+
+describe('applyItemPlan / renameItemDropIds', () => {
+  it('只改 name / refName / base 三個欄位,其餘位元組(含 Python 浮點 4.0)不動;新列接在最後', () => {
+    const line = '{"name": "鐵趾長靴", "refName": "Steeltoe Boots", "namespace": "ITEM", "w": 4.0}'
+    const out = applyItemPlan(line + '\r\n', 'cmn-Hant', { edits: new Map([[0, { refName: 'Studded Boots', zh: '鉚釘長靴' }]]), rows: [{ en: { name: 'X' }, zh: { name: '新' } }] })
+    expect(out).toBe('{"name": "鉚釘長靴", "refName": "Studded Boots", "namespace": "ITEM", "w": 4.0}\r\n' + pyDumps({ name: '新' }) + '\r\n')
+  })
+
+  it('相關物品的 id 跟著改名(含傳奇的「名稱 // 底材」),只換完全相同的字串', () => {
+    const text = '[\r\n  "UNIQUE::Kingsguard // Full Plate",\r\n  "ITEM::Kingsguard Fragment",\r\n  "GEM::A"\r\n]'
+    const r = renameItemDropIds(text, [
+      [{ namespace: 'UNIQUE', refName: 'Kingsguard', unique: { base: 'Full Plate' } }, { namespace: 'UNIQUE', refName: 'The Biting Gale', unique: { base: 'Full Plate' } }],
+      [{ namespace: 'GEM', refName: 'A' }, { namespace: 'GEM', refName: 'A' }],
+    ])
+    expect(r.text).toBe(text.replace('Kingsguard // Full Plate', 'The Biting Gale // Full Plate'))
+    expect(r.renamed).toHaveLength(1)
+  })
+})
+
+describe('planAllocates(規則 P8:「Allocates X」新天賦選項)', () => {
+  const stats = [{ ref: 'Allocates #', matchers: [{ string: 'Allocates Void', value: 3492 }], trade: { ids: { explicit: ['explicit.stat_2954116742'], enchant: ['enchant.stat_2954116742'] } } }]
+  it('交易站有、資料沒有的圖 id → 兩語各一個帶 value 的 matcher;同一天賦的別種類型只加一次;GGPK 同名兩種繁中 = 判不準', () => {
+    const r = planAllocates({
+      enStats: stats,
+      tradeStats: [
+        { id: 'explicit.stat_2954116742|3492', text: 'Allocates Void' },
+        { id: 'explicit.stat_2954116742|56366', text: 'Allocates Perandus Heirloom' },
+        { id: 'enchant.stat_2954116742|56366', text: 'Allocates Perandus Heirloom' },
+        { id: 'explicit.stat_2954116742|1', text: 'Allocates Twin' },
+      ],
+      passives: { 'Perandus Heirloom': '普蘭德斯傳家寶', Twin: null },
+    })
+    expect(r.adds).toEqual([
+      { lang: 'en', ref: 'Allocates #', matcher: { string: 'Allocates Perandus Heirloom', value: 56366 } },
+      { lang: 'cmn-Hant', ref: 'Allocates #', matcher: { string: '配置普蘭德斯傳家寶', value: 56366 } },
+    ])
+    expect(r.rejects).toHaveLength(1)
+  })
+})
+
+describe('planSameHashIds(同雜湊的另一種類型 id)', () => {
+  it('文字相同、雜湊只屬於一條詞綴、沒被用過 → 掛上;選項型、文字不同不收', () => {
+    const enStats = [
+      { ref: 'Flasks gain # charges per Second', matchers: [{ string: 'Flasks gain # charges per Second' }], trade: { ids: { explicit: ['explicit.stat_7'] } } },
+      { ref: 'Other', matchers: [{ string: 'Other' }], trade: { ids: { explicit: ['explicit.stat_8'] } } },
+    ]
+    expect(planSameHashIds({ enStats, tradeStats: [
+      { id: 'fractured.stat_7', text: 'Flasks gain # charges per Second' },
+      { id: 'rune.stat_8', text: 'Something else' },
+      { id: 'enchant.stat_8|1', text: 'Other' },
+      { id: 'explicit.stat_7', text: 'Flasks gain # charges per Second' },
+    ] })).toEqual({ 'Flasks gain # charges per Second': { fractured: ['fractured.stat_7'] } })
+  })
+
+  it('選項型詞綴:選項編號與文字都對得上 → 掛不帶 |N 的 id 一次;編號對不上、不是選項型的不收', () => {
+    const matchers = [{ string: 'Legacy of Diamond', value: 4 }, { string: 'Legacy of Granite', value: 6 }]
+    const row = (option?: true) => [{ ref: 'Legacy of #', matchers, trade: { ids: { explicit: ['explicit.stat_9'] }, ...(option && { option }) } }]
+    const both = [{ id: 'fractured.stat_9|4', text: 'Legacy of Diamond' }, { id: 'fractured.stat_9|6', text: 'Legacy of Granite' }]
+    expect(planSameHashIds({ enStats: row(true), tradeStats: both })).toEqual({ 'Legacy of #': { fractured: ['fractured.stat_9'] } })
+    expect(planSameHashIds({ enStats: row(true), tradeStats: [{ id: 'fractured.stat_9|4', text: 'Legacy of Granite' }] })).toEqual({})
+    expect(planSameHashIds({ enStats: row(), tradeStats: both })).toEqual({})
+  })
+})
+
+describe('GGPK 文字標記(1.0.0.1 起句子帶 [關鍵字])', () => {
+  it('stripGgpkMarkup:[A|顯示] → 顯示、[A] → A、字面 \\n → 換行', () => {
+    expect(stripGgpkMarkup('[Projectile|投射物][Attack|攻擊]會額外[Chain|連鎖]一次')).toBe('投射物攻擊會額外連鎖一次')
+    expect(stripGgpkMarkup('You cannot [Sprint]')).toBe('You cannot Sprint')
+    expect(stripGgpkMarkup('a that\\nstay')).toBe('a that\nstay')
+  })
+
+  it('planGeneric:只差標記的句子不算改字', () => {
+    const enStats = [{ ref: 'You cannot Sprint', matchers: [{ string: 'You cannot Sprint' }], trade: { ids: { explicit: ['explicit.stat_1'] } } }]
+    const zhStats = [{ ref: 'You cannot Sprint', matchers: [{ string: '你無法衝刺' }], trade: { ids: { explicit: ['explicit.stat_1'] } } }]
+    const plan = planGeneric({
+      enStats, zhStats,
+      ggpkOld: [{ key: 'k', en: 'You cannot Sprint', zh: '你無法衝刺' }],
+      ggpkNew: [{ key: 'k', en: 'You cannot [Sprint]', zh: '你無法[Sprint|衝刺]' }],
+      tradeStats: [{ id: 'explicit.stat_1' }],
+    })
+    expect(plan).toEqual({ adds: [], replace: [], remove: [] })
+  })
+})
+
+describe('planPrefixedTexts(規則 P9:命定 / 賦予技能組合句改字)', () => {
+  const st = (ref: string, ids: string[], ms: string[] = [ref]) => ({ ref, matchers: ms.map(string => ({ string })), trade: { ids: { rune: ids } } })
+  const gem = (refName: string, name: string) => ({ name, refName, namespace: 'GEM' })
+  it('子句在 GGPK 新版 / 技能名是寶石 → 兩語補新句、舊句 superseded;已有或判不準不動', () => {
+    const enStats = [
+      st('Bonded: #% Old Plant', ['rune.a']),
+      st('Grants Skill: Level # Old Gem', ['rune.b']),
+      st('Bonded: #% Same', ['rune.c']),
+      st('Bonded: #% Unknown', ['rune.d'])
+    ]
+    const zhStats = [st('Bonded: #% Old Plant', ['rune.a'], ['命定: 舊植物#%']), st('Grants Skill: Level # Old Gem', ['rune.b'], ['賦予技能: 等級 # 舊寶石'])]
+    const tradeStats = [
+      { id: 'rune.a', text: 'Bonded: #% New Plant' }, { id: 'rune.b', text: 'Grants Skill: Level # New Gem' },
+      { id: 'rune.c', text: 'Bonded: #% Same' }, { id: 'rune.d', text: 'Bonded: #% Nowhere' }
+    ]
+    const r = planPrefixedTexts({
+      enStats, zhStats, tradeStats, ggpkNew: [{ en: '{0}% New Plant', zh: '新植物{0}%' }],
+      enItems: [gem('New Gem', 'New Gem')], zhItems: [gem('New Gem', '新寶石')], toMatcherText
+    })
+    expect(r.adds).toEqual([
+      { lang: 'en', ref: 'Bonded: #% Old Plant', matcher: { string: 'Bonded: #% New Plant' }, supersedes: 'Bonded: #% Old Plant' },
+      { lang: 'cmn-Hant', ref: 'Bonded: #% Old Plant', matcher: { string: '命定: 新植物#%' }, supersedes: '命定: 舊植物#%' },
+      { lang: 'en', ref: 'Grants Skill: Level # Old Gem', matcher: { string: 'Grants Skill: Level # New Gem' }, supersedes: 'Grants Skill: Level # Old Gem' },
+      { lang: 'cmn-Hant', ref: 'Grants Skill: Level # Old Gem', matcher: { string: '賦予技能: 等級 # 新寶石' }, supersedes: '賦予技能: 等級 # 舊寶石' }
+    ])
+    expect(r.rejects).toEqual(['Bonded: #% Unknown:#% Nowhere 的繁中找不到'])
+  })
+})
+
+describe('planNewTradeStats(規則 P10:交易站有、資料沒有的詞綴)與 ZH_STAT_FIXES', () => {
+  const st = (ref: string, ms: any[], ids: Record<string, string[]>) => ({ ref, better: 1, matchers: ms, trade: { ids } })
+  const deps = { planNewStats, toMatcherText, cmpKey, betterOf }
+  it('固定值寫法撞到 → 新列 + 刪舊固定值;只差寫死數字的同形句照收;小型天賦組合句;選項 id 與繁中撞句拒收', () => {
+    const enStats = [
+      st('#% chance for Slam', [{ string: '#% chance for Slam' }, { string: 'Slam Always', value: 100 }], { explicit: ['explicit.a'] }),
+      st('Recover 1 Life per #', [{ string: 'Recover 1 Life per #' }], { explicit: [] }),
+      st('Taken Zh', [{ string: 'Taken Zh' }], { explicit: ['explicit.t'] })
+    ]
+    const zhStats = [st('#% chance for Slam', [{ string: '重擊#%' }], {}), st('Recover 1 Life per #', [{ string: '每#恢復1生命' }], {}), st('Taken Zh', [{ string: '撞句' }], {})]
+    const ggpkNew = [
+      { key: 'k1|#|stat_descriptions.csd|0', en: 'Slam Always', zh: '重擊必定' },
+      { key: 'k2|#|stat_descriptions.csd|0', en: 'Recover 4 Life per {0}', zh: '每{0}恢復4生命' },
+      { key: 'k3|#|stat_descriptions.csd|0', en: 'Gain {0} Thing', zh: '獲得{0}東西' },
+      { key: 'k4|#|stat_descriptions.csd|0', en: 'Other Text', zh: '撞句' }
+    ]
+    const tradeStats = [
+      { id: 'explicit.new1', text: 'Slam Always' }, { id: 'explicit.new2', text: 'Recover 4 Life per #' },
+      { id: 'explicit.new3', text: 'Small Passive Skills in Radius also grant Gain # Thing' },
+      { id: 'explicit.opt|3', text: 'Gain # Thing' }, { id: 'explicit.new4', text: 'Other Text' }
+    ]
+    const r = planNewTradeStats({ enStats, zhStats, ggpkNew, tradeStats, ...deps })
+    expect(r.rows.map((x: any) => [x.ref, x.zh[0].string, Object.values(x.ids).flat()])).toEqual([
+      ['Slam Always', '重擊必定', ['explicit.new1']],
+      ['Recover 4 Life per #', '每#恢復4生命', ['explicit.new2']],
+      ['Small Passive Skills in Radius also grant Gain # Thing', '範圍內小型天賦也會賦予 獲得#東西', ['explicit.new3']]
+    ])
+    expect(r.drops).toEqual([{ lang: 'en', ref: '#% chance for Slam', string: 'Slam Always', value: 100 }])
+    expect(r.rejects).toEqual(['explicit.new4 Other Text:繁中「撞句」已是別列的寫法'])
+    const file = enStats.map(s => pyDumps(s)).join('\r\n') + '\r\n'
+    const out = applyNewTradeStats(file, 'en', r).split('\r\n').filter(Boolean).map((l: string) => JSON.parse(l))
+    expect(out[0].matchers).toEqual([{ string: '#% chance for Slam' }])
+    expect(out.slice(3).map((x: any) => x.ref)).toEqual(r.rows.map((x: any) => x.ref))
+    expect(applyNewTradeStats(applyNewTradeStats(file, 'en', r), 'en', r)).toBe(applyNewTradeStats(file, 'en', r))
+  })
+
+  it('ZH_STAT_FIXES 只換指定列的舊句;已修好不再動', () => {
+    const line = pyDumps(st('# to Level of all Strike Skill Gems', [{ string: '#全部風暴技能寶石等級' }], { rune: ['rune.x'] }))
+    const once = applyZhStatFixes(line)
+    expect(once.changed).toBe(1)
+    expect(JSON.parse(once.text).matchers[0].string).toBe('#全部打擊技能寶石等級')
+    expect(applyZhStatFixes(once.text).changed).toBe(0)
+  })
+})
+
+describe('planNewTradeStats 1.0.0.2 補充', () => {
+  const deps = { planNewStats, toMatcherText, cmpKey, betterOf }
+  it('命定 / 賦予技能組合句;同一句的其他類型 id 併進同一列(不重複新增)', () => {
+    const ggpkNew = [{ key: 'k|#|stat_descriptions.csd|0', en: '{0}% increased Rage', zh: '增加{0}%盛怒' }]
+    const tradeStats = [
+      { id: 'rune.r1', text: 'Bonded: #% increased Rage' },
+      { id: 'skill.s1', text: 'Grants Skill: Level # Sand Blink' },
+      { id: 'explicit.e1', text: 'Small Passive Skills in Radius also grant #% increased Rage' },
+      { id: 'fractured.e1', text: 'Small Passive Skills in Radius also grant #% increased Rage' }
+    ]
+    const r = planNewTradeStats({ enStats: [], zhStats: [], ggpkNew, tradeStats, names: new Map([['Sand Blink', '沙影之瞬']]), ...deps })
+    expect(r.rows.map((x: any) => [x.ref, x.zh[0].string, x.ids])).toEqual([
+      ['Bonded: #% increased Rage', '命定: 增加#%盛怒', { rune: ['rune.r1'] }],
+      ['Grants Skill: Level # Sand Blink', '賦予技能: 等級 # 沙影之瞬', { skill: ['skill.s1'] }],
+      ['Small Passive Skills in Radius also grant #% increased Rage', '範圍內小型天賦也會賦予 增加#%盛怒', { explicit: ['explicit.e1'], fractured: ['fractured.e1'] }]
+    ])
+  })
+
+  it('繁中同字:id 已失效的舊列讓出句子、還活著的列併 id;繁中空的用英文', () => {
+    const ggpkNew = [
+      { key: 'a|#|stat_descriptions.csd|0', en: 'Storm Skills have +{0} to Limit', zh: '技能上限+{0}' },
+      { key: 'b|#|stat_descriptions.csd|0', en: 'Enemies have double Power', zh: '敵人擁有兩倍強度' }
+    ]
+    const enStats = [
+      { ref: 'Skills have +# to Limit', matchers: [{ string: 'Skills have +# to Limit' }], trade: { ids: { explicit: ['explicit.live'] } } },
+      { ref: 'old', matchers: [{ string: 'old' }, { string: 'old2' }], trade: { ids: { explicit: [] } } }
+    ]
+    const zhStats = [
+      { ...enStats[0], matchers: [{ string: '技能上限#' }] },
+      { ...enStats[1], matchers: [{ string: '舊' }, { string: '敵人擁有兩倍強度', value: 100 }] }
+    ]
+    const r = planNewTradeStats({ enStats, zhStats, ggpkNew, tradeStats: [{ id: 'explicit.s', text: 'Storm Skills have +# to Limit' }, { id: 'explicit.p', text: 'Enemies have double Power' }], ...deps })
+    expect(r.twins).toEqual({ 'Skills have +# to Limit': { explicit: ['explicit.s'] } })
+    expect(r.adds).toEqual([{ lang: 'en', ref: 'Skills have +# to Limit', matcher: { string: 'Storm Skills have +# to Limit', superseded: true } }])
+    expect(r.drops).toEqual([{ lang: 'cmn-Hant', ref: 'old', string: '敵人擁有兩倍強度', value: 100 }])
+    expect(r.rows.map((x: any) => x.ref)).toEqual(['Enemies have double Power'])
+  })
+
+  it('P12 / P13 用的 GGPK 列:副檔名改成共用規則認得的、永恆珠寶略過、整組相同只留一組', () => {
+    const rows = [
+      { key: 'x|1|#|stat_descriptions.csd|0', en: 'A', zh: '甲', handlers: [] },
+      { key: 'local_x|1|#|stat_descriptions.csd|3', en: 'A', zh: '甲', handlers: [] },
+      { key: 'm|#|endgame_map_stat_descriptions.csd|0', en: 'M', zh: '圖', handlers: [] },
+      { key: 'local_unique_jewel_alternate_tree_version z|1 #|stat_descriptions.csd|0', en: 'T', zh: '永', handlers: [] }
+    ]
+    expect(ggpkForSharedRules(rows, { skipTimeless: true }).map((r: any) => r.key)).toEqual(['x|1|#|stat_descriptions.txt|0', 'm|#|map_stat_descriptions.txt|0'])
+  })
+
+  it('P13 補充:只差正負號的不加、征服者名稱範圍搬到 advanced', () => {
+    const zhStats = [
+      { ref: 'thorns', matchers: [{ string: '最大生命#%-#%的荊棘' }] },
+      { ref: 'jewel', matchers: [{ string: '將#個靈魂獻祭給骷髏馬克（阿姆納姆-烏拉曼）以示榮耀' }] }
+    ]
+    expect(withNameRange([
+      { ref: 'thorns', matcher: { string: '最大生命#%#%的荊棘' } },
+      { ref: 'jewel', matcher: { string: '以#個靈魂榮耀骷髏馬克之名' } }
+    ], zhStats)).toEqual([{ ref: 'jewel', matcher: { string: '以#個靈魂榮耀骷髏馬克之名', advanced: '以#個靈魂榮耀骷髏馬克(阿姆納姆-烏拉曼)之名' } }])
+  })
+
+  it('P14:沒翻譯的句子補英文進繁中、改字後與別列同字的 id 掛過去', () => {
+    const enStats = [
+      { ref: 'pierce', matchers: [{ string: '#% Surpassing chance' }], trade: { ids: { explicit: ['explicit.a'] } } },
+      { ref: 'bleed', matchers: [{ string: '#% chance to inflict Bleeding on Hit' }], trade: { ids: { explicit: ['explicit.b'] } } },
+      { ref: 'local bleed', matchers: [{ string: '#% chance to cause Bleeding on Hit' }], trade: { ids: { explicit: ['explicit.c'] } } }
+    ]
+    const zhStats = enStats.map(s => ({ ...s, matchers: [{ string: `${s.ref} 中` }] }))
+    const r = planUntranslated({ enStats, zhStats, toMatcherText, ggpkNew: [{ key: 'p|#|stat_descriptions.txt|0', en: '{0}% Surpassing chance', zh: null }], tradeStats: [{ id: 'explicit.c', text: '#% chance to inflict Bleeding on Hit' }] })
+    expect(r.zhAdds).toEqual([{ lang: 'cmn-Hant', ref: 'pierce', matcher: { string: '#% Surpassing chance', superseded: true } }])
+    expect(r.fill).toEqual({ bleed: { explicit: ['explicit.c'] } })
+  })
+
+  it('P15:清單沒有的代碼拿掉、缺的補上(換界石除外)、補圖示、列出整列都沒有的', () => {
+    const items = [
+      { refName: 'Dead Gem', namespace: 'GEM', tradeTag: 'dead-gem', icon: 'x', tags: [] },
+      { refName: 'Iron', namespace: 'ITEM', icon: '%NOT_FOUND%', tags: ['a'], craftable: { category: 'Currency' } },
+      { refName: 'Waystone (Tier 1)', namespace: 'ITEM', icon: 'x', tags: [], craftable: { category: 'Map' } },
+      { refName: 'Chaos Orb', namespace: 'ITEM', icon: 'x', tags: [], tradeTag: 'chaos' }
+    ]
+    const tradeStatic = [{ id: 'c', entries: [{ id: 'sep', text: '' }, { id: 'chaos', text: 'Chaos Orb' }, { id: 'iron', text: 'Iron', image: '/i.png' }, { id: 'waystone-1', text: 'Waystone (Tier 1)' }, { id: 'new', text: 'New One' }] }]
+    const r = planTradeStatic({ items, tradeStatic })
+    expect([...r.edits]).toEqual([[0, { tradeTag: null }], [1, { tradeTag: 'iron', icon: 'https://web.poecdn.com/i.png' }]])
+    expect(r.missing).toEqual(['New One'])
+    const out = applyItemPlan(items.map(i => pyDumps(i)).join('\n') + '\n', 'en', { edits: r.edits, rows: [] }).split('\n').filter(Boolean).map((l: string) => JSON.parse(l))
+    expect(out[0].tradeTag).toBeUndefined()
+    expect(out[1]).toMatchObject({ tradeTag: 'iron', icon: 'https://web.poecdn.com/i.png', tags: ['a'] })
+    expect(planTradeStatic({ items: out, tradeStatic }).edits.size).toBe(0)
+  })
+
+  it('P16:交易站沒有 id 的詞綴只解析(空清單),已有的不重複、繁中撞句拒收', () => {
+    const ggpkNew = [
+      { key: 'a|1|#|stat_descriptions.csd|0', en: 'More {0}', zh: '更多{0}' }, { key: 'a|#|-1|stat_descriptions.csd|0', en: 'Less {0}', zh: '更少{0}' },
+      { key: 'b|#|stat_descriptions.csd|0', en: 'B', zh: '撞句' }
+    ]
+    const r = planParseOnly({ ggpkNew, haveEn: new Set(['Forgemark', 'Greater Forgemark', 'Perfect Forgemark', 'Bloodmark']), haveZh: new Set(['撞句']), tradeIds: new Set(['explicit.forgemarked|17']), toMatcherText, keys: ['a', 'b'] })
+    expect(r.rows.map((x: any) => [x.ref, x.zh.length, x.ids])).toEqual([['More #', 2, { explicit: [], implicit: [] }], ['Upgrading Forgemark', 1, { explicit: ['explicit.forgemarked|17'] }]])
+    expect(r.rejects).toHaveLength(1)
+  })
+})
+
+describe('applyAllocates(規則 P8:已有的天賦選項改名 / 補塗油配方)', () => {
+  const row = (matchers: any[]) => pyDumps({ ref: 'Allocates #', matchers })
+  const read = (t: string) => JSON.parse(t).matchers
+  const passiveIds = {
+    6229: { en: 'Rapier', zh: '細劍' }, 45013: { en: 'Press the Advantage', zh: '乘勝追擊' }, 1: { en: 'Same', zh: '同名' }, 2: { en: 'Same', zh: '同名' }, 3: { en: 'Shuriken ', zh: '手裏劍' }
+  }
+
+  it('改名:新名在前、配方照抄、舊名 superseded;舊名已是別的選項的名字 → 拿掉', () => {
+    const r = applyAllocates(row([{ string: '配置乘勝追擊', value: 6229, oils: '1,2,3' }, { string: '配置終結之擊', value: 45013, oils: '4,5,6' }]), 'cmn-Hant', { passiveIds })
+    expect(read(r.text)).toEqual([
+      { string: '配置細劍', value: 6229, oils: '1,2,3' },
+      { string: '配置乘勝追擊', value: 45013, oils: '4,5,6' },
+      { string: '配置終結之擊', value: 45013, oils: '4,5,6', superseded: true }
+    ])
+    expect(applyAllocates(r.text, 'cmn-Hant', { passiveIds }).text).toBe(r.text)
+  })
+
+  it('反例:名字相同不動、GGPK 沒有的圖 id 不動、新名與別的選項同名不加第二個;名字尾端空白去掉', () => {
+    const same = row([{ string: '配置細劍', value: 6229 }, { string: '配置不明', value: 99 }])
+    expect(applyAllocates(same, 'cmn-Hant', { passiveIds }).text).toBe(same)
+    expect(read(applyAllocates(row([{ string: '配置同名', value: 1 }, { string: '配置舊', value: 2 }]), 'cmn-Hant', { passiveIds }).text))
+      .toEqual([{ string: '配置同名', value: 1 }, { string: '配置舊', value: 2, superseded: true }])
+    expect(read(applyAllocates(row([{ string: 'Allocates Old', value: 3 }]), 'en', { passiveIds }).text)[0].string).toBe('Allocates Shuriken')
+  })
+
+  it('已失效的圖 id(沒配方、交易站沒列)與有效的選項同名 → 拿掉;沒有同名的留著', () => {
+    const t = row([{ string: '配置同名', value: 1 }, { string: '配置舊', value: 2 }, { string: '配置不明', value: 99 }])
+    expect(read(applyAllocates(t, 'cmn-Hant', { passiveIds, tradeValues: new Set([2]) }).text))
+      .toEqual([{ string: '配置同名', value: 2 }, { string: '配置舊', value: 2, superseded: true }, { string: '配置不明', value: 99 }])
+  })
+
+  it('缺配方的補上,已有的不改', () => {
+    const r = applyAllocates(row([{ string: '配置細劍', value: 6229 }, { string: '配置乘勝追擊', value: 45013, oils: '4,5,6' }]), 'cmn-Hant', { passiveIds, anoints: { 6229: '7,8,9', 45013: '0,0,0' } })
+    expect(read(r.text).map((m: any) => m.oils)).toEqual(['7,8,9', '4,5,6'])
+  })
+})
+
+describe('applyAffinities(規則 P19:「賦予 <等階> X 親和」選項)', () => {
+  const trade = {
+    intl: [{ id: 'explicit.stat_1|44', text: 'Grants Moderate Flow Affinity' }, { id: 'explicit.stat_1|2', text: 'Grants Moderate Scorching Affinity' }, { id: 'explicit.stat_2|5', text: 'Grants Greater Impact Affinity' }, { id: 'explicit.stat_9', text: 'Grants Immunity' }],
+    tw: [{ id: 'explicit.stat_1|2', text: '賦予中階灼熱親和' }]
+  }
+  const parse = (t: string) => t.trim().split('\n').map(l => JSON.parse(l))
+  it('每個等階一列、每個選項一個帶 value 的寫法;台服有譯文就用它;重跑不重複', () => {
+    const first = applyAffinities('{"ref": "x", "matchers": []}\n', 'cmn-Hant', trade)
+    expect(first.added).toBe(3)
+    expect(parse(first.text).slice(1)).toEqual([
+      { ref: 'Grants Moderate # Affinity', better: 0, matchers: [{ string: '賦予中階灼熱親和', value: 2 }, { string: '賦予Moderate Flow Affinity', value: 44 }], trade: { ids: { explicit: ['explicit.stat_1'] }, option: true } },
+      { ref: 'Grants Greater # Affinity', better: 0, matchers: [{ string: '賦予Greater Impact Affinity', value: 5 }], trade: { ids: { explicit: ['explicit.stat_2'] }, option: true } }
+    ])
+    expect(applyAffinities(first.text, 'cmn-Hant', trade)).toEqual({ text: first.text, added: 0 })
+  })
+  it('交易站還沒列的選項用 GGPK 補;該等階有選項對不上就不補', () => {
+    const ggpk = [{ value: 1, en: 'Greater Molten Affinity' }, { value: 5, en: 'Greater Impact Affinity' }, { value: 2, en: 'Moderate Other Affinity' }, { value: 9, en: 'Moderate Charged Affinity' }]
+    const rows = parse(applyAffinities('', 'en', { ...trade, ggpk }).text)
+    expect(rows.find((r: any) => r.ref === 'Grants Greater # Affinity').matchers).toEqual([{ string: 'Grants Greater Molten Affinity', value: 1 }, { string: 'Grants Greater Impact Affinity', value: 5 }])
+    expect(rows.find((r: any) => r.ref === 'Grants Moderate # Affinity').matchers.map((m: any) => m.value)).toEqual([2, 44])
+  })
+})
+
+describe('applyHomonyms(規則 P20:繁中同名的不同物品)', () => {
+  const run = (items: any[], extra: any = {}) => applyHomonyms(items.map(r => JSON.stringify(r)).join('\n') + '\n', {
+    bases: Object.fromEntries(items.map((r, i) => [`id${i}`, { en: r.refName }])), info: {}, supportTexts: {}, classZh: { A: '匕首', B: '雙手劍' }, ...extra })
+  const discs = (t: string) => t.trim().split('\n').map(l => JSON.parse(l).disc?.sectionText)
+  const two = (ns = 'ITEM') => [{ name: '甲', refName: 'X', namespace: ns }, { name: '甲', refName: 'Y', namespace: ns }]
+  it('種類不同用種類;重跑不變', () => {
+    const p = { info: { id0: { cls: 'A' }, id1: { cls: 'B' } } }
+    const a = run(two(), p)
+    expect(discs(a.text)).toEqual(['物品種類: 匕首', '物品種類: 雙手劍'])
+    expect(applyHomonyms(a.text, { bases: { id0: { en: 'X' }, id1: { en: 'Y' } }, supportTexts: {}, classZh: { A: '匕首', B: '雙手劍' }, ...p } as any).changed).toBe(0)
+  })
+  it('種類相同用說明文字;巢狀標記拆不乾淨時只取到前一個句號', () => {
+    const r = run(two('GEM'), { info: { id0: { cls: 'A' }, id1: { cls: 'A' } }, supportTexts: { id0: '輔助[Hit|擊中]。無法輔助[A|完全[B|護甲]破壞。', id1: '輔助衰敗。' } })
+    expect(discs(r.text)).toEqual(['輔助擊中。', '輔助衰敗。'])
+  })
+  it('GGPK 說明改字 → 換掉自己寫過的條件;別的規則寫的 disc 不動', () => {
+    const info = { id0: { cls: 'A' }, id1: { cls: 'A' } }
+    const old = two('GEM').map((r, i) => ({ ...r, disc: { sectionText: ['舊甲。', '舊乙。'][i] } }))
+    const line = (rs: any[]) => rs.map(r => `{"name": "${r.name}", "refName": "${r.refName}", "namespace": "GEM", "disc": {"sectionText": "${r.disc.sectionText}"}}`).join('\n') + '\n'
+    const r = applyHomonyms(line(old), { bases: { id0: { en: 'X' }, id1: { en: 'Y' } }, info, supportTexts: { id0: '新甲。', id1: '舊乙。' }, classZh: { A: '匕首' } } as any)
+    expect(r).toMatchObject({ changed: 1, open: [] })
+    expect(discs(r.text)).toEqual(['新甲。', '舊乙。'])
+    expect(run([{ ...two()[0], disc: { propAR: true } }, two()[1]], { info: { id0: { cls: 'A' }, id1: { cls: 'B' } } })).toMatchObject({ changed: 0, open: ['ITEM|甲'] })
+  })
+  it('分不出來的不寫、列進 open;同一件物品兩列與傳奇不管', () => {
+    expect(run(two(), { info: { id0: { cls: 'A' }, id1: { cls: 'A' } } })).toMatchObject({ changed: 0, open: ['ITEM|甲'] })
+    expect(run([two()[0], two()[0]])).toMatchObject({ changed: 0, open: [] })
+    expect(run(two('UNIQUE'))).toMatchObject({ changed: 0, open: [] })
+  })
+})
+
+describe('promoteTranslated:譯文排到暫放的英文前面', () => {
+  const run = (matchers: any[]) => JSON.parse(promoteTranslated(JSON.stringify({ ref: 'x', matchers })).text).matchers
+  it('英文在前、譯文在後 → 譯文在前、英文標 superseded', () => {
+    expect(run([{ string: 'Deal # Damage' }, { string: '造成#傷害' }])).toEqual([{ string: '造成#傷害' }, { string: 'Deal # Damage', superseded: true }])
+  })
+  it('沒有譯文、譯文都是舊寫法、選項型 → 不動', () => {
+    for (const ms of [[{ string: 'A' }], [{ string: 'A' }, { string: '甲', superseded: true }], [{ string: 'A', value: 1 }, { string: '甲', value: 2 }]]) expect(run(ms)).toEqual(ms)
+  })
+})
+
+describe('planTwTexts(規則 P18:台服交易站的繁中寫法)', () => {
+  const stat = (ref: string, strings: string[], id: string) => ({ ref, matchers: strings.map(string => ({ string })), trade: { ids: { explicit: [id] } } })
+  it('還沒翻譯的列 → 台服那句當現行;已有繁中的 → 多一種寫法;去掉交易站附註與 +', () => {
+    const r = planTwTexts({
+      zhStats: [stat('#% chance X', ['#% chance X'], 'explicit.a'), stat('# to Y', ['Y等級#'], 'explicit.b')],
+      twStats: [{ id: 'explicit.a', text: '有#%機率X' }, { id: 'explicit.b', text: '+#Y等級（珠寶）' }]
+    })
+    expect(r.adds).toEqual([
+      { lang: 'cmn-Hant', ref: '#% chance X', matcher: { string: '有#%機率X' }, supersedes: '#% chance X' },
+      { lang: 'cmn-Hant', ref: '# to Y', matcher: { string: '#Y等級', superseded: true } }
+    ])
+  })
+
+  it('反例:只差「+」的算已有;沒有 # 的、聖域專用的列不收', () => {
+    const sanctum = { ref: '#% Z', matchers: [{ string: '玩家#%' }], trade: { ids: { explicit: ['explicit.z'], sanctum: ['sanctum.z'] } } }
+    const twStats = [{ id: 'explicit.s', text: '精魂+#' }, { id: 'explicit.h', text: '使用' }, { id: 'explicit.z', text: '+#%全部' }]
+    expect(planTwTexts({ zhStats: [stat('# S', ['精魂+#'], 'explicit.s'), stat('Has ', ['使用 '], 'explicit.h'), sanctum], twStats }).adds).toEqual([])
+  })
+
+  it('反例:已有的、別條詞綴的句子、# 個數不同、寫死數字、英文都不收', () => {
+    const zhStats = [stat('# A', ['甲#'], 'explicit.a'), stat('# B', ['乙#'], 'explicit.b'), stat('# C', ['丙#'], 'explicit.c'), stat('# D', ['丁#'], 'explicit.d')]
+    const twStats = [{ id: 'explicit.a', text: '甲+# (部分)' }, { id: 'explicit.b', text: '甲#' }, { id: 'explicit.c', text: '含1個#' }, { id: 'explicit.c', text: '丙' }, { id: 'explicit.d', text: '# D' }]
+    expect(planTwTexts({ zhStats, twStats }).adds).toEqual([])
+  })
+})
+
+describe('planRadiusForms(規則 P23:「範圍內天賦也會賦予 X」跟著 X 本身的寫法)', () => {
+  const row = (ref: string, matchers: any[]) => ({ ref, better: 1, matchers, trade: { ids: { explicit: ['explicit.x'] } } })
+  const base = (lang: 'en' | 'zh') => lang === 'en'
+    ? row('#% increased Slowing', [{ string: '#% increased Slowing' }, { string: '#% reduced Slowing', negate: true }, { string: 'old #% Slowing', superseded: true }])
+    : row('#% increased Slowing', [{ string: '增加#%緩速' }, { string: '減少#%緩速', negate: true }])
+  const comp = (lang: 'en' | 'zh') => lang === 'en'
+    ? row('Notable Passive Skills in Radius also grant #% increased Slowing', [{ string: 'Notable Passive Skills in Radius also grant #% increased Slowing' }])
+    : row('Notable Passive Skills in Radius also grant #% increased Slowing', [{ string: '範圍內核心天賦也會賦予 增加#%緩速' }])
+  // 失敗代表:組合句只收了增加,減少(GitHub issue #154 時迭綠寶石「範圍內核心天賦也會賦予 減少2(5-2)%…」)認不得
+  it('補 X 的其他寫法(帶 negate / superseded 旗標),兩語都補', () => {
+    const adds = planRadiusForms({ enStats: [base('en'), comp('en')], zhStats: [base('zh'), comp('zh')] })
+    expect(adds).toEqual([
+      { lang: 'en', ref: comp('en').ref, matcher: { string: 'Notable Passive Skills in Radius also grant #% reduced Slowing', negate: true } },
+      { lang: 'en', ref: comp('en').ref, matcher: { string: 'Notable Passive Skills in Radius also grant old #% Slowing', superseded: true } },
+      { lang: 'cmn-Hant', ref: comp('zh').ref, matcher: { string: '範圍內核心天賦也會賦予 減少#%緩速', negate: true } }
+    ])
+  })
+  // 失敗代表:X 有兩種同方向的現行寫法時,組合句也多一個現行寫法 → 正則「物品詞綴數值」頁當成多種寫法而排除
+  it('組合句同方向已有現行寫法 → 補上的標 superseded(只供解析)', () => {
+    const b = row('#% increased Pack', [{ string: '增加#%怪物群' }, { string: '增加#%地圖怪物群' }])
+    const c = row('Small Passive Skills in Radius also grant #% increased Pack', [{ string: '範圍內小型天賦也會賦予 增加#%怪物群' }])
+    expect(planRadiusForms({ enStats: [], zhStats: [b, c] })).toEqual([
+      { lang: 'cmn-Hant', ref: c.ref, matcher: { string: '範圍內小型天賦也會賦予 增加#%地圖怪物群', superseded: true } }
+    ])
+  })
+  // 失敗代表:找不到前綴(組合句不是「前綴 + X 的某一句」)、X 有好幾列、或新句已是別列的寫法時還硬加
+  it('判不準就不加', () => {
+    const odd = row(comp('zh').ref, [{ string: '範圍內核心天賦會賦予緩速' }])
+    expect(planRadiusForms({ enStats: [], zhStats: [base('zh'), odd] })).toEqual([])
+    expect(planRadiusForms({ enStats: [], zhStats: [base('zh'), base('zh'), comp('zh')] })).toEqual([])
+    const taken = row('Other', [{ string: '範圍內核心天賦也會賦予 減少#%緩速' }])
+    expect(planRadiusForms({ enStats: [], zhStats: [base('zh'), comp('zh'), taken] })).toEqual([])
+  })
+})
+
+describe('applyMissingNegate(規則 P24:「減少」寫法漏了負號)', () => {
+  const line = (ref: string, matchers: any[]) => JSON.stringify({ ref, better: 1, matchers })
+  // 失敗代表:「減少 5% 地圖內的怪物群大小」被讀成 +5%(EE2 帶來的資料漏了 negate),查價條件方向相反
+  it('有只差「增加 / increased」的對應句、自己沒負號 → 補 negate(含明寫 false),兩語都處理', () => {
+    const zh = line('#% increased Pack Size in Map', [{ string: '增加#%地圖內的怪物群大小' }, { string: '減少#%地圖內的怪物群大小' }])
+    const en = line('Monsters have #% increased Effectiveness', [{ string: '#% increased Effectiveness of Monsters in your Maps' }, { string: '#% reduced Effectiveness of Monsters in your Maps', negate: false }])
+    const z = applyMissingNegate(zh)
+    expect(z.changed).toBe(1)
+    expect(JSON.parse(z.text).matchers[1]).toEqual({ string: '減少#%地圖內的怪物群大小', negate: true })
+    expect(JSON.parse(applyMissingNegate(en).text).matchers[1].negate).toBe(true)
+  })
+  // 失敗代表:沒有對應句(「隨飛行距離減少」只是說明)、對應句本身帶負號、帶固定值的句子被誤改
+  it('判不準就不動', () => {
+    const cases = [
+      line('# more', [{ string: '造成#%更多傷害，隨飛行距離減少' }]),
+      line('#% reduced X', [{ string: '減少#%甲', negate: true }, { string: '增加#%甲', negate: true }]),
+      line('#% increased Y', [{ string: '增加#%乙' }, { string: '減少5%乙', value: 5 }])
+    ]
+    for (const c of cases) expect(applyMissingNegate(c)).toEqual({ text: c, changed: 0 })
+  })
+})

@@ -4935,7 +4935,7 @@
 {"ref":"Grants Level # Embrace Madness Skill","better":1,"matchers":[{"string":"獲得等級 # 的擁抱瘋魔技能","superseded":true},{"string":"賦予等級 # 的 擁抱瘋魔"}],"trade":{"ids":{}}}
 {"ref":"Grants Level # Enduring Cry Skill","better":1,"matchers":[{"string":"獲得等級 # 堅決戰吼技能","superseded":true},{"string":"賦予等級 # 的 堅決戰吼"}],"trade":{"ids":{"explicit":["explicit.effect_1255519432"]}}}
 {"ref":"Grants Level # Envy Skill","better":1,"matchers":[{"string":"獲得等級 # 的忌妒技能","superseded":true},{"string":"賦予等級 # 的 忌妒"}],"trade":{"ids":{"explicit":["explicit.effect_2236653998"],"enchant":["enchant.effect_2236653998"]}}}
-{"ref":"Grants Level # Frostbite Skill","better":1,"matchers":[{"string":"獲得等級 # 的凍傷技能","superseded":true},{"string":"賦予等級 # 的 凍傷"}],"trade":{"ids":{"explicit":["explicit.stat_1169502663","explicit.effect_2455845502"],"implicit":["implicit.stat_1169502663","implicit.effect_2455845502"]}}}
+{"ref":"Grants Level # Frostbite Skill","better":1,"matchers":[{"string":"獲得等級 # 的凍傷技能","superseded":true},{"string":"賦予等級 # 的 凍傷"}],"trade":{"ids":{"explicit":["explicit.effect_2455845502"],"implicit":["implicit.effect_2455845502"]}}}
 {"ref":"Grants Level # Frostblink Skill","better":1,"matchers":[{"string":"獲得等級 # 的霜漣之瞬技能","superseded":true},{"string":"賦予等級 # 的 霜漣之瞬"}],"trade":{"ids":{"explicit":["explicit.effect_273196120"]}}}
 {"ref":"Grants Level # Gluttony of Elements Skill","better":1,"matchers":[{"string":"獲得等級 # 的元素之癒技能","superseded":true},{"string":"賦予等級 # 的 元素之癒"}],"trade":{"ids":{"explicit":["explicit.effect_442407318"]}}}
 {"resolve":{"strat":"select","test":["HEIST_EQUIPMENT",null]},"stats":[{"ref":"Grants Level # Grace Skill","better":1,"matchers":[{"string":"獲得等級 # 的優雅技能","superseded":true},{"string":"賦予等級 # 的 優雅"}],"trade":{"ids":{"explicit":["explicit.stat_3914774028","explicit.effect_3568418482"],"fractured":["fractured.stat_3914774028"],"implicit":["implicit.effect_3568418482"]}}},{"ref":"Grants Level # Grace Skill","better":1,"matchers":[{"string":"獲得等級 # 的優雅技能","superseded":true},{"string":"賦予等級 # 的 優雅"}],"trade":{"ids":{"explicit":["explicit.stat_3914774028","explicit.effect_3568418482"],"fractured":["fractured.stat_3914774028"],"implicit":["implicit.effect_3568418482"]}}}]}
@@ -4995,7 +4995,7 @@
 {"ref":"Grants Summon Harbinger of Brutality Skill","better":0,"matchers":[{"string":"獲得召喚殘暴神諭技能","superseded":true},{"string":"賦予 召喚暴虐神諭"}],"trade":{"ids":{"explicit":["explicit.effect_1659734482"]}}}
 {"ref":"Grants Summon Harbinger of Directions Skill","better":0,"matchers":[{"string":"獲得召喚方位神諭技能","superseded":true},{"string":"賦予 召喚象限神諭"}],"trade":{"ids":{"explicit":["explicit.effect_2959432267"],"implicit":["implicit.effect_2959432267"]}}}
 {"ref":"Grants Summon Harbinger of Focus Skill","better":0,"matchers":[{"string":"獲得召喚專注神諭技能","superseded":true},{"string":"賦予 召喚專注神諭"}],"trade":{"ids":{"explicit":["explicit.effect_4121000032"],"implicit":["implicit.effect_4121000032"]}}}
-{"ref":"Grants Summon Harbinger of Storms Skill","better":0,"matchers":[{"string":"獲得召喚風暴神諭技能","superseded":true},{"string":"賦予 召喚風暴神諭"}],"trade":{"ids":{"explicit":["explicit.effect_668260863"]}}}
+{"ref":"Grants Summon Harbinger of Storms Skill","better":0,"matchers":[{"string":"獲得召喚風暴神諭技能","superseded":true},{"string":"賦予 召喚風暴神諭"}],"trade":{"ids":{"explicit":["explicit.effect_668260863"],"implicit":["implicit.effect_668260863"]}}}
 {"ref":"Grants Summon Harbinger of the Arcane Skill","better":0,"matchers":[{"string":"獲得召喚秘能神諭技能","superseded":true},{"string":"賦予 召喚奧術神諭"}],"trade":{"ids":{"explicit":["explicit.effect_1954139129"]}}}
 {"ref":"Grants Summon Harbinger of Time Skill","better":0,"matchers":[{"string":"獲得召喚時間神諭技能","superseded":true},{"string":"賦予 召喚時空神諭"}],"trade":{"ids":{"explicit":["explicit.effect_1315696378"]}}}
 {"ref":"Gravicius' Veiled","better":0,"matchers":[{"string":"格拉維奇的隱匿"}],"trade":{"ids":{"veiled":["veiled.mod_38872"]}}}
@@ -5844,8 +5844,8 @@
 {"ref":"Modifiers to Claw Critical Strike Chance also apply to Unarmed Critical Strike Chance with Melee Skills","better":1,"matchers":[{"string":"爪暴擊率詞綴同時套用至使用近戰技能的空手暴擊率"}],"trade":{"ids":{"explicit":["explicit.stat_531932482"]}}}
 {"ref":"Modifiers to Claw Damage also apply to Unarmed Attack Damage with Melee Skills","better":1,"matchers":[{"string":"爪傷害詞綴同時套用至使用近戰技能的空手攻擊傷害"}],"trade":{"ids":{"explicit":["explicit.stat_2865232420"]}}}
 {"ref":"Modifiers to Ignite Duration on you apply to all Elemental Ailments","better":1,"matchers":[{"string":"你身上點燃持續時間詞綴套用至全部元素異常狀態"}],"trade":{"ids":{"explicit":["explicit.stat_2845551354"]}}}
-{"ref":"Modifiers to Item Quantity affect the amount of rewards dropped by the boss by #% of their value","better":1,"fromAreaMods":"yes","matchers":[{"string":"物品數量詞綴以它們 #% 的值，影響頭目掉落的總獎勵數量"},{"string":"物品數量詞綴影響頭目掉落的總獎勵數量","value":100}],"trade":{"ids":{"implicit":["implicit.stat_989948703"]}}}
-{"ref":"Modifiers to Item Quantity will affect the number of encounter rewards dropped by #% of their value","better":1,"fromAreaMods":"yes","matchers":[{"string":"物品數量詞綴以它們 #% 的值，影響事件的總獎勵數量"},{"string":"物品數量詞綴影響事件的總獎勵數量","value":100}],"trade":{"ids":{"implicit":["implicit.stat_1522386771"]}}}
+{"ref":"Modifiers to Item Quantity affect the amount of rewards dropped by the boss by #% of their value","better":1,"fromAreaMods":"yes","matchers":[{"string":"物品數量詞綴以它們 #% 的值，影響頭目掉落的總獎勵數量"},{"string":"物品數量詞綴影響頭目掉落的總獎勵數量","value":100}],"trade":{"ids":{"implicit":[]}}}
+{"ref":"Modifiers to Item Quantity will affect the number of encounter rewards dropped by #% of their value","better":1,"fromAreaMods":"yes","matchers":[{"string":"物品數量詞綴以它們 #% 的值，影響事件的總獎勵數量"},{"string":"物品數量詞綴影響事件的總獎勵數量","value":100}],"trade":{"ids":{"implicit":[]}}}
 {"ref":"Modifiers to Minimum Endurance Charges instead apply to Minimum Brutal Charges","better":1,"matchers":[{"string":"最小耐力球詞綴改為套用為最小殘暴球"}],"trade":{"ids":{"explicit":["explicit.stat_2966482502"]}}}
 {"ref":"Modifiers to Minimum Frenzy Charges instead apply to Minimum Affliction Charges","better":1,"matchers":[{"string":"最小狂怒球詞綴改為套用最小苦痛球"}],"trade":{"ids":{"explicit":["explicit.stat_1424305790"]}}}
 {"ref":"Modifiers to Minimum Power Charges instead apply to Minimum Absorption Charges","better":1,"matchers":[{"string":"最小暴擊球詞綴改為套用最小吸收球"}],"trade":{"ids":{"explicit":["explicit.stat_1752582590"]}}}
@@ -10733,3 +10733,15 @@
 {"ref":"While your Passive Skill Tree connects to the Templar's starting location, you gain:\nDamage Penetrates #% Elemental Resistances","better":1,"matchers":[{"string":"當你天賦樹和聖堂武僧起始點相連，你獲得:\n傷害穿透 #% 元素抗性"}],"trade":{"ids":{"explicit":[]}}}
 {"ref":"While your Passive Skill Tree connects to the Scion's starting location, you gain:\n# to All Attributes","better":1,"matchers":[{"string":"當你天賦樹和貴族起始點相連，你獲得:\n# 全能力"}],"trade":{"ids":{"explicit":[]}}}
 {"ref":"Socketed Gems are Supported by Level # Cull the Weak Support","better":1,"matchers":[{"string":"插槽中的寶石被等級 # 的 弱者撲殺輔助 輔助"}],"trade":{"ids":{"explicit":["explicit.effect_1578227718"]}}}
+{"ref":"Karui Stone Hook","better":0,"matchers":[{"string":"Karui Stone Hook"}],"trade":{"ids":{"explicit":[]}}}
+{"ref":"Ezomyte Shell Hook","better":0,"matchers":[{"string":"Ezomyte Shell Hook"}],"trade":{"ids":{"explicit":[]}}}
+{"ref":"Vaal Soul Hook","better":0,"matchers":[{"string":"Vaal Soul Hook"}],"trade":{"ids":{"explicit":[]}}}
+{"ref":"Eternal Iron Hook","better":0,"matchers":[{"string":"Eternal Iron Hook"}],"trade":{"ids":{"explicit":[]}}}
+{"ref":"Rhoa Feather Lure","better":0,"matchers":[{"string":"恐喙鳥羽之餌"}],"trade":{"ids":{"explicit":[]}}}
+{"ref":"Siren Worm Bait","better":0,"matchers":[{"string":"海妖蠕蟲之餌"}],"trade":{"ids":{"explicit":[]}}}
+{"ref":"Totemic Wood Lure","better":0,"matchers":[{"string":"圖騰木魚餌"}],"trade":{"ids":{"explicit":[]}}}
+{"ref":"Thaumaturgical Lure","better":0,"matchers":[{"string":"奇術魚餌"}],"trade":{"ids":{"explicit":[]}}}
+{"ref":"Wombgift Bait","better":0,"matchers":[{"string":"胎贈之餌"}],"trade":{"ids":{"explicit":[]}}}
+{"ref":"Otherworldly Lure","better":0,"matchers":[{"string":"異界之餌"}],"trade":{"ids":{"explicit":[]}}}
+{"ref":"Kulemak's Corpsebait","better":0,"matchers":[{"string":"骷髏馬克的屍塊之餌"}],"trade":{"ids":{"explicit":[]}}}
+{"ref":"Gain # Rage on Hit with Axes or Swords","better":1,"matchers":[{"string":"使用斧或劍擊中時獲得 # 層盛怒"}],"trade":{"ids":{"explicit":["explicit.stat_2232902307"],"fractured":["fractured.stat_2232902307"]}}}

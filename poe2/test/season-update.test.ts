@@ -2,7 +2,7 @@ import * as fs from 'node:fs'
 import * as path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { pyDumps, planLeadingNumber, planExtraZh, EXTRA_ZH_MATCHERS, applyStatPlan, dropStaleUniqueSpellings, planTradeIds, applyTradeIdPlan } from '../../scripts/poe2-season/lib.mjs'
+import { pyDumps, planLeadingNumber, planExtraZh, EXTRA_ZH_MATCHERS, applyStatPlan, dropStaleUniqueSpellings, planTradeIds, applyTradeIdPlan, APP_I18N_FIXES, applyAppI18nFixes } from '../../scripts/poe2-season/lib.mjs'
 
 /** PoE2 賽季腳本的純函式測試(合成輸入;最後一條讀真實 data/poe2 驗序列化)。 */
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -112,11 +112,34 @@ describe('planTradeIds / applyTradeIdPlan(規則 P4:交易站 id 跟著國際服
     expect(p.fill).toEqual({ 'Fresh # text': { rune: ['rune.stat_fill'] } })
   })
 
-  it('寫入:只重寫有變動的列、清空的類型拿掉鍵;跑到計畫為空後檔案不變', () => {
+  it('同文找不到時:交易站把 # 寫成數字的同類型 id(唯一、沒被別列用掉)也算替換(1.0.0.5 回復 4 生命 0.5)', () => {
+    const t = [
+      { id: 'explicit.stat_lit', text: 'Recover 4 Life for every 0.5 Regen' },
+      { id: 'explicit.stat_two_a', text: 'Gain 1 per 2 thing' },
+      { id: 'explicit.stat_two_b', text: 'Gain 1 per 3 thing' },
+      { id: 'explicit.stat_used', text: 'Taken 5 text' },
+      { id: 'rune.stat_other_type', text: 'Typed 7 text' },
+      { id: 'explicit.stat_word', text: 'Recover 4 Life for every some Regen' }
+    ]
+    const rows = [
+      row('Recover 4 Life for every # Regen', { explicit: ['explicit.stat_dead1'] }),
+      row('Gain 1 per # thing', { explicit: ['explicit.stat_dead2'] }),
+      row('Taken # text', { explicit: ['explicit.stat_dead3'] }),
+      row('Taken 5 text', { explicit: ['explicit.stat_used'] }),
+      row('Typed # text', { explicit: ['explicit.stat_dead4'] })
+    ]
+    const p = planTradeIds({ enStats: rows, tradeStats: t })
+    expect(p.replace).toEqual({ 'explicit.stat_dead1': 'explicit.stat_lit' })
+    // 反例:候選兩個(判不準)、唯一候選已被別列用掉、只有別種類型、# 換成文字 → 一律只移除
+    expect(p.remove.sort()).toEqual(['explicit.stat_dead2', 'explicit.stat_dead3', 'explicit.stat_dead4'])
+    expect(p.rejects.find((r: any) => r.id === 'explicit.stat_dead2')?.candidates).toEqual(['explicit.stat_two_a', 'explicit.stat_two_b'])
+  })
+
+  it('寫入:只重寫有變動的列、清空的類型留下空清單(解析器靠鍵認詞綴);跑到計畫為空後檔案不變', () => {
     const file = toFile(en())
     const out = applyTradeIdPlan(file, planTradeIds({ enStats: en(), tradeStats: trade }))
     const rows = parseRows(out)
-    expect(rows.map(r => r.trade.ids)).toEqual([{ explicit: ['explicit.stat_new'] }, { explicit: ['explicit.stat_opt'] }, {}, { explicit: ['explicit.stat_live'] }, { rune: ['rune.stat_fill'] }])
+    expect(rows.map(r => r.trade.ids)).toEqual([{ explicit: ['explicit.stat_new'] }, { explicit: ['explicit.stat_opt'] }, { explicit: [] }, { explicit: ['explicit.stat_live'] }, { rune: ['rune.stat_fill'] }])
     expect(out.split('\r\n')[3]).toBe(file.split('\r\n')[3])
     // 第二輪:被移除的同文雙 id 由補 id 兩個都掛上(同 PoE1「跑到摘要全 0」),第三輪起計畫為空、檔案不變
     const out2 = applyTradeIdPlan(out, planTradeIds({ enStats: rows, tradeStats: trade }))
@@ -146,5 +169,49 @@ describe('交易站有、資料沒有的 id(棘輪,只能變少)', () => {
     const locked = JSON.parse(fs.readFileSync(file, 'utf8'))
     expect(Object.keys(gaps).filter(id => !(id in locked)), '新缺口').toEqual([])
     expect(Object.keys(locked).filter(id => !(id in gaps)), '已補好:UPDATE_FIXTURES=1 重寫').toEqual([])
+  })
+})
+
+describe('applyAppI18nFixes(規則 P5:繁中介面字串譯文修正,GitHub issue #96)', () => {
+  const FIX = [{ key: 'filters.tag_implicit', from: '隨機', to: '固定' }, { key: 'item.aps', from: '攻擊次數：{0}', to: '每秒攻擊次數：{0}' }]
+  // 上游檔的縮排 2 / 4 格混用、CRLF:只改目標那一行
+  const text = '{\r\n  "x": "隨機",\r\n    "item": {\r\n    "aps": "攻擊次數：{0}",\r\n  "tag_implicit": "隨機"\r\n  },\r\n  "filters": {\r\n      "tag_implicit": "隨機",\r\n    "tag_explicit": "隨機"\r\n  }\r\n}\r\n'
+
+  it('只換「巢狀路徑相同且值 = from」的行;同名鍵在別的區塊、其他行逐位元組不變', () => {
+    const r = applyAppI18nFixes(text, FIX)
+    expect(r.applied.sort()).toEqual(['filters.tag_implicit', 'item.aps'])
+    expect(r.text).toBe(text.replace('"aps": "攻擊次數：{0}"', '"aps": "每秒攻擊次數：{0}"').replace('      "tag_implicit": "隨機"', '      "tag_implicit": "固定"'))
+    expect(JSON.parse(r.text)).toMatchObject({ x: '隨機', item: { tag_implicit: '隨機' }, filters: { tag_implicit: '固定', tag_explicit: '隨機' } })
+  })
+
+  it('重跑不再改(已是新譯文);值既不是 from 也不是 to → 報告、不動', () => {
+    const once = applyAppI18nFixes(text, FIX).text
+    expect(applyAppI18nFixes(once, FIX)).toMatchObject({ text: once, applied: [], already: ['filters.tag_implicit', 'item.aps'], rejects: [] })
+    const other = once.replace('每秒攻擊次數', '攻速')
+    expect(applyAppI18nFixes(other, FIX)).toMatchObject({ text: other, applied: [], rejects: [{ key: 'item.aps', found: '攻速：{0}' }] })
+    expect(applyAppI18nFixes('{\r\n}\r\n', FIX).rejects.map(x => x.key)).toEqual(['filters.tag_implicit', 'item.aps'])
+  })
+
+  it('真實 data/poe2:六處都已是新譯文(重新同步上游會被這條擋下)', () => {
+    const real = fs.readFileSync(path.join(HERE, '../../data/poe2/cmn-Hant/app_i18n.json'), 'utf8')
+    const r = applyAppI18nFixes(real)
+    expect(r.applied).toEqual([])
+    expect(r.rejects).toEqual([])
+    expect(r.already.sort()).toEqual(APP_I18N_FIXES.map(f => f.key).sort())
+  })
+
+  it('真實 data/poe2:交易類別的繁中名不重複、固定 / 隨機詞綴標籤不同字', () => {
+    const zh = JSON.parse(fs.readFileSync(path.join(HERE, '../../data/poe2/cmn-Hant/app_i18n.json'), 'utf8'))
+    const names = Object.entries(zh.item_category as Record<string, string>).filter(([k]) => k !== 'prop').map(([, v]) => v)
+    expect(names.filter((v, i) => names.indexOf(v) !== i), '重複的類別名').toEqual([])
+    expect(zh.filters.tag_implicit).not.toBe(zh.filters.tag_explicit)
+  })
+
+  it('簡中檔(renderer/src/i18n/cmn-Hans.poe2.json,手動維護)跟著修:類別名不重複、固定 / 隨機標籤不同字、改過的類別名同一個名稱', () => {
+    const hans = JSON.parse(fs.readFileSync(path.join(HERE, '../../renderer/src/i18n/cmn-Hans.poe2.json'), 'utf8'))
+    const names = Object.entries(hans.item_category as Record<string, string>).filter(([k]) => k !== 'prop').map(([, v]) => v)
+    expect(names.filter((v, i) => names.indexOf(v) !== i), '重複的類別名').toEqual([])
+    expect(hans.filters.tag_implicit).not.toBe(hans.filters.tag_explicit)
+    expect(hans.item_category).toMatchObject({ weapon_staff: '长杖', armour_focus: '法器', armour_chest: '胸甲', armour_shield: '盾', weapon_warstaff: '细杖', flask_charm: '护符' })
   })
 })

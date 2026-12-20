@@ -31,6 +31,8 @@ const FULL02 = snapshot('well-of-souls-fullscreen-02')
 const TOOLTIP = snapshot('tooltip-gloves-advanced-01')
 const FULL03 = snapshot('well-of-souls-fullscreen-03')
 const CROP01 = snapshot('well-of-souls-body-armour-01')
+/** GitHub issue #121:×3 把「+34最大能量護盾」讀成「+最大能量護盾」(漏數字),×1 讀得到 */
+const HELMET05 = snapshot('well-of-souls-helmet-05')
 const MODS02 = ['增加71%護甲值和閃避', '+60護甲值', '+59閃避值', '+16最大生命']
 const norm = (s: string) => s.replace(/\s+/g, '')
 const inside = (l: Line, r: { x: number, y: number, width: number, height: number }) =>
@@ -61,11 +63,11 @@ function fakeClock () {
 }
 
 /** 畫面 = 某張快照;`version` 改了 = 那一塊的縮圖變了(每版差 40 = 大幅變化);`noise` = 小幅變化(遊戲畫面在動,平均差 < 6) */
-function harness (screen: Screen, over: Partial<ScanConfig> = {}, idx: LocateIndex | null = index, load?: () => Promise<LocateIndex | null>) {
+function harness (screen: Screen, over: Partial<ScanConfig> = {}, idx: LocateIndex | null = index, load?: () => Promise<LocateIndex | null>, hold?: (ocrs: Array<{ scale: number }>) => boolean) {
   const clk = fakeClock()
   const cfg: ScanConfig = { enabled: true, game: 'poe2', region: null, intervalMs: 1000, ...over }
   const env: ScanEnv = { overlay: true, gameActive: true, bounds: { x: 0, y: 0, width: screen.w, height: screen.h } }
-  const state = { screen, version: 0, noise: 0, busy: false, ocrs: [] as Array<{ rect: { x: number, y: number, width: number, height: number }, scale: number }> }
+  const state = { screen, version: 0, noise: 0, busy: false, failReread: false, ocrs: [] as Array<{ rect: { x: number, y: number, width: number, height: number }, scale: number }> }
   const events: RevealScanEvent[] = []
   const logs: string[] = []
   const scan = new RevealScan({
@@ -73,6 +75,7 @@ function harness (screen: Screen, over: Partial<ScanConfig> = {}, idx: LocateInd
     config: () => cfg,
     env: () => env,
     ocrBusy: () => state.busy,
+    ...(hold ? { hotkeyHold: () => hold(state.ocrs) } : {}),
     locateIndex: load ?? (async () => idx),
     capture: async (): Promise<ScanCapture> => ({
       size: { w: state.screen.w, h: state.screen.h },
@@ -81,6 +84,7 @@ function harness (screen: Screen, over: Partial<ScanConfig> = {}, idx: LocateInd
       fingerprint: (): Fingerprint => ({ w: 64, h: 40, data: new Uint8Array(64 * 40).fill(state.version * 40 + state.noise) }),
       recognize: async (rect, scale) => {
         state.ocrs.push({ rect, scale })
+        if (state.failReread && scale === 1 && state.ocrs.length > 1) throw new Error('OCR timeout')
         const src = scale === 1 && state.screen.lines1 ? state.screen.lines1 : state.screen.lines
         return { lines: src.filter(l => inside(l, rect)).map(l => ({ ...l })), ms: 30 }
       }
@@ -110,12 +114,18 @@ describe('褻瀆偵測器(真實截圖快照)', () => {
   })
   it('classify:面板 ≥ 2 行像詞綴才算;送出的是全部行(給 renderer 補中間沒認出的組)', async () => {
     await det.ready!()
-    for (const s of [FULL02, FULL03, CROP01]) {
+    for (const s of [FULL02, FULL03]) {
       const c = det.classify(s.lines)
       expect(c.found).toBe(true)
       expect(c.hits).toBeGreaterThanOrEqual(REVEAL_MIN_HITS)
       expect(c.rows).toHaveLength(s.lines.length)
     }
+    // ×3 沒讀到標題與「確認」(body-armour-01)→ 要另讀一次;×1 讀得到 → 過
+    const c1 = det.classify(CROP01.lines)
+    expect(c1).toMatchObject({ found: false, hits: 7, rows: [] })
+    expect(c1.confirm!.rows).toHaveLength(CROP01.lines.length)
+    expect(c1.confirm!.test(CROP01.lines)).toBe(false)
+    expect(c1.confirm!.test(CROP01.lines1!)).toBe(true)
     // 只有 1 行像詞綴(例如別的 UI)→ 不算面板、不送
     const one = FULL02.lines.filter(l => norm(l.text) === '+16最大生命')
     expect(det.classify(one)).toEqual({ found: false, hits: 1, rows: [] })
@@ -148,12 +158,65 @@ describe('褻瀆偵測器(真實截圖快照)', () => {
   })
 })
 
+describe('漏讀數字的行以原尺寸補讀(GitHub issue #121)', () => {
+  it('×3 漏掉 34 → 同一區域 ×1 再讀一次,只換那一行的文字', async () => {
+    const h = harness(HELMET05)
+    h.scan.start()
+    await h.clk.advance(0)
+    expect(h.state.ocrs.map(o => o.scale)).toEqual([1, 3, 1, 2]) // 最後的 ×2 = 找標題 / 確認鈕
+    expect(h.state.ocrs[2].rect).toEqual(h.state.ocrs[1].rect)
+    const rows = h.events[0].rows.map(r => norm(r.text))
+    expect(rows).toContain('+34最大能量護盾')
+    expect(rows).not.toContain('+最大能量頀盾')
+    // 其他行照 ×3 的結果
+    expect(rows).toContain('增加15%能量頀盾')
+    expect(rows.filter(r => r.includes('能量'))).toHaveLength(3)
+    expect(h.logs.some(l => l.includes('補讀'))).toBe(true)
+  })
+  it('×1 也讀不到 → 照原樣送出(renderer 標「數字沒讀到」),不會一直重試', async () => {
+    const h = harness({ ...HELMET05, lines1: HELMET05.lines1!.map(l => ({ ...l, text: l.text.replace('34', '') })) })
+    h.scan.start()
+    await h.clk.advance(0)
+    expect(h.state.ocrs.map(o => o.scale)).toEqual([1, 3, 1, 2])
+    expect(h.events[0].rows.map(r => norm(r.text))).toContain('+最大能量頀盾')
+  })
+  it('補讀丟例外 → 照送 ×3 的結果,不整個丟掉', async () => {
+    const h = harness(HELMET05)
+    h.state.failReread = true
+    h.scan.start()
+    await h.clk.advance(0)
+    expect(h.state.ocrs.map(o => o.scale)).toEqual([1, 3, 1, 2])
+    expect(h.events[0].rows.map(r => norm(r.text))).toContain('+最大能量頀盾')
+    expect(h.logs.some(l => l.includes('補讀失敗'))).toBe(true)
+  })
+  it('補讀前查價熱鍵進來 → 這個 tick 讓路,下一個重來', async () => {
+    let holding = true
+    const h = harness(HELMET05, {}, index, undefined, ocrs => holding && ocrs.at(-1)?.scale === 3)
+    expect(await h.scan.tick()).toEqual({ kind: 'hotkey-hold' })
+    expect(h.state.ocrs.map(o => o.scale)).toEqual([1, 3])
+    expect(h.events).toEqual([])
+    holding = false
+    await h.scan.tick()
+    expect(h.events[0].rows.map(r => norm(r.text))).toContain('+34最大能量護盾')
+  })
+  it('數字都讀到的面板不多做一次 OCR', async () => {
+    for (const s of [FULL02, FULL03, CROP01]) {
+      const h = harness(s)
+      h.scan.start()
+      await h.clk.advance(0)
+      // ×1 除了整張定位,只剩找標題 / 確認鈕的那次(範圍不同)
+      expect(h.state.ocrs.slice(1).filter(o => o.scale === 1 && o.rect.y === h.state.ocrs[1].rect.y)).toHaveLength(0)
+      expect(h.events).toHaveLength(s === FULL03 ? 0 : 1) // fullscreen-03 的整張 ×1 定位不到
+    }
+  })
+})
+
 describe('RevealScan 自動持續辨識(假時鐘 + 快照畫面)', () => {
   it('沒框區域:第一次整張 ×1 定位 → 定位框 ×3 → 送出列;畫面沒變不再 OCR;面板關了 2 次後送 empty', async () => {
     const h = harness(FULL02)
     h.scan.start()
     await h.clk.advance(0)
-    expect(h.state.ocrs.map(o => o.scale)).toEqual([1, 3])
+    expect(h.state.ocrs.map(o => o.scale)).toEqual([1, 3, 2]) // ×2 = 裁切框裡沒有「確認」,到附近找
     expect(h.state.ocrs[0].rect).toEqual({ x: 0, y: 0, width: FULL02.w, height: FULL02.h })
     expect(h.events).toHaveLength(1)
     const ev = h.events[0]
@@ -164,15 +227,15 @@ describe('RevealScan 自動持續辨識(假時鐘 + 快照畫面)', () => {
     for (const m of MODS02) expect(texts).toContain(m)
     // 下一個 tick:畫面沒變 → 不 OCR、不送事件(徽章持續顯示,沒有逾時)
     await h.clk.advance(1000)
-    expect(h.state.ocrs).toHaveLength(2)
+    expect(h.state.ocrs).toHaveLength(3)
     expect(h.events).toHaveLength(1)
     await h.clk.advance(60_000)
     expect(h.events).toHaveLength(1)
-    // 面板關了(畫面換成沒有詞綴的行、縮圖變了)→ 第 1 次不送,第 2 次送 empty
+    // 面板關了(畫面換成沒有詞綴的行、縮圖整個變了)→ 立刻送 empty,第 2 次不重複
     h.state.screen = { ...FULL02, lines: [{ text: '深 井', x: 500, y: 500, w: 20, h: 10 }] }
     h.state.version = 1
     await h.clk.advance(1000)
-    expect(h.events).toHaveLength(1)
+    expect(h.events).toHaveLength(2)
     await h.clk.advance(1000)
     expect(h.events.map(e => e.reason)).toEqual(['rows', 'empty'])
     h.scan.stop()
@@ -372,9 +435,44 @@ describe('排程(效能修正第 6 步)', () => {
     release()
     for (let i = 0; i < 50; i++) await Promise.resolve()
     expect(h.scan.tickInProgress).toBe(false)
-    expect(h.state.ocrs.map(o => o.scale)).toEqual([1, 3])
+    expect(h.state.ocrs.map(o => o.scale)).toEqual([1, 3, 2])
     expect(h.events).toHaveLength(1)
     h.scan.stop()
+  })
+})
+
+describe('2026-12-19:沒有「靈魂之井」標題也沒有「確認」→ 不是揭露面板', () => {
+  it('詞綴行排得一模一樣、但少了標題與確認鈕(商店 / 背包物品)→ 兩種倍率都找不到就不送', async () => {
+    const strip = (ls: Line[]) => ls.filter(l => !/之井|確認/.test(norm(l.text)))
+    const h = harness({ ...FULL02, lines: strip(FULL02.lines), lines1: strip(FULL02.lines1!) }, { region: { x: 0.17, y: 0.14, w: 0.5, h: 0.63 } })
+    await h.scan.tick()
+    await h.scan.tick()
+    expect(h.state.ocrs.map(o => o.scale)).toEqual([3, 2, 1, 3, 2, 1])
+    expect(h.events.every(e => e.rows.length === 0)).toBe(true)
+    expect(h.logs.some(l => l.includes('附近沒有「靈魂之井」'))).toBe(true)
+  })
+  it('面板旁邊另有一簇像詞綴的文字(開著物品浮窗)→ 照樣認得面板', async () => {
+    const det = createRevealDetector(async () => index)
+    await det.ready!()
+    for (const s of [FULL02.lines1!, FULL02.lines]) {
+      if (!det.classify(s).found) continue
+      const c = s.find(l => norm(l.text) === '確認')!
+      for (const k of [12, 18, 30]) {
+        const extra = ['+60 護 甲 值', '+16 最 大 生 命'].map((text, i) => ({ text, x: c.x + k * c.h, y: c.y - 8 * c.h + i * 1.5 * c.h, w: 6 * c.h, h: c.h }))
+        expect(det.classify([...s, ...extra]).found, String(k)).toBe(true)
+      }
+    }
+    expect([FULL02.lines1!, FULL02.lines].some(s => det.classify(s).found)).toBe(true)
+  })
+  it('同一份詞綴確認過就不再多讀', async () => {
+    const h = harness(CROP01)
+    h.state.screen = { ...CROP01, lines1: undefined, lines: CROP01.lines.concat(CROP01.lines1!.filter(l => /確認/.test(norm(l.text)))) }
+    h.cfg.region = { x: 0.2, y: 0.5, w: 0.6, h: 0.33 } // 框不到「確認」
+    await h.scan.tick()
+    h.state.version = 1
+    await h.scan.tick()
+    expect(h.state.ocrs.map(o => o.scale)).toEqual([3, 2, 3])
+    expect(h.events[0].reason).toBe('rows')
   })
 })
 

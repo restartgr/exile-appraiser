@@ -109,13 +109,12 @@
             </template>
             <!-- 元件出錯時改畫錯誤框(寫進 main log)而不是整塊空白;換物品自動清除 -->
             <error-boundary v-else-if="parsed?.isOk() && leagueId && supported" :reset-key="itemKey" where="price-check">
-              <!-- 神聖石匯率(使用者 2026-11-16:查價時看得到 D:C;外觀同拆粉列、靠左、放最上方;只讀 poe.ninja 快照) -->
+              <!-- 匯率列:原本固定神聖石匯率(使用者 2026-11-16:查價時看得到 D:C;外觀同拆粉列、靠左、放最上方;只讀 poe.ninja 快照) -->
               <!-- 外層多包一層:背景圖模式的可讀性規則套在 .price-main > * > *(補底色 + 左右內距),虛線框要落在那一層(同拆粉列),
                    否則規則會套到箭頭 / 圖示上,圖示被內距擠成破圖、文字沒有底色 -->
               <!-- 拆粉列(PoE1 傳奇,2026-12-06 使用者裁定:與匯率同一列並排;原本在 CheckedItem 最底) -->
-              <div v-if="divineRate || dustItem" class="rate-row"><div v-if="divineRate" class="p-2 border-dashed border border-gray-600 rounded-sm text-gray-400 leading-none" data-divine-rate>
-                <img :src="currencyIcon(divineRate.game, `divine`)" class="w-5 -my-5 inline-block" :alt="t(`ppz.menu.cur_divine`)"> <i class="fas fa-arrow-right text-gray-600 px-1 text-xs" /> {{ divineRate.text }} <span class="font-sans">×</span> <img :src="currencyIcon(divineRate.game, divineRate.to)" class="w-5 -my-5 inline-block" :alt="t(divineRate.to === `exa` ? `ppz.menu.cur_exa` : `ppz.menu.cur_chaos`)">
-              </div><dust-value v-if="dustItem" :key="`d${itemKey}`" :item="dustItem" /></div>
+              <!-- 2026-12-19(使用者要求):兩種通貨可自己選,最多三組(RateBoxes.vue) -->
+              <div v-if="ratePairs.snap.value || dustItem" class="rate-row"><rate-boxes v-if="ratePairs.snap.value" :state="ratePairs" /><dust-value v-if="dustItem" :key="`d${itemKey}`" :item="dustItem" /></div>
               <!-- 未鑑定傳奇:先選是哪個傳奇(兩代上游 PriceCheckWindow.vue 同位置;只有一個就自動選) -->
               <component :is="unidentifiedResolverComponent" v-if="unidentifiedResolverComponent"
                 :key="`u${itemKey}`" :item="parsed.value" @identify="onIdentify" />
@@ -202,6 +201,8 @@
     <stash-prices v-if="isOverlay" :interactive="floatMenuOpen" />
     <!-- 2026-11-09:計時器(移植 APT 碼表;懸浮選單開著時可拖曳、按按鈕) -->
     <timer-widget v-if="isOverlay" :interactive="floatMenuOpen" />
+    <!-- 2026-12-06 章節助手(只 PoE1;顯示條件在元件內) -->
+    <guide-card v-if="isOverlay" :interactive="floatMenuOpen" />
     <!-- 2026-11-18:PoE1 地圖詞綴檢查(移植 APT map-check;熱鍵 hotkeyMapCheck,overlay 取得焦點期間顯示) -->
     <map-check-layer v-if="isOverlay && mapCheckItem" :item="mapCheckItem" :side="mapCheckSide" :item-key="mapCheckSeq" />
     <!-- WP-S2:在遊戲畫面上框選 OCR 區域(開著時忽略背景點擊) -->
@@ -232,6 +233,8 @@ import MapCheckLayer from './overlay/MapCheckLayer.vue'
 import { openItemOnPoedb } from './poedb-open'
 import { timerAction, timerArea, timerFocus } from './overlay/timer-state'
 import TimerWidget from './overlay/TimerWidget.vue'
+import GuideCard from './overlay/GuideCard.vue'
+import { guideAction, guideArea, guideLevel } from './overlay/guide-state'
 import type { ItemTextLanguage } from '@exile-appraiser/core/games/adapter'
 import { TRADE_PATHS } from '@exile-appraiser/core/realm'
 import UiErrorBox from '@/web/ui/UiErrorBox.vue'
@@ -256,10 +259,8 @@ import { Host } from './background/IPC'
 import { openTradeSite } from './trade-site'
 import { useLeagues } from './background/Leagues'
 import { useRateLimitWait } from './background/rate-limit-wait'
-import { usePoeninja } from './background/Prices'
-import { marketRateOf } from './overlay/market-rate'
-import { currencyIcon } from './price-panel/currency-icon'
-import type { NinjaSnapshot } from '@exile-appraiser/core/ninja'
+import { useRatePairs } from './overlay/use-rate-pair'
+import RateBoxes from './overlay/RateBoxes.vue'
 import { REALMS, isSupportedCombination } from '@exile-appraiser/core/realm'
 import { reloadPhase, reloadError, retryReload } from './loadState'
 import { reportIssue, copyIssueReport, reportStatus, type ReportContext } from './report'
@@ -277,7 +278,7 @@ const PANEL_WIDTH_EM = 28.75
 const LEGACY_FS_SCALE = 1.23
 
 export default defineComponent({
-  components: { UiErrorBox, ErrorBoundary, BgLayer, SettingsWindow, OcrBadges, OcrRegionPicker, RuneshapePrices, StashPrices, RegexBookmarkBar, RegexQuickPanel, FloatMenu, TimerWidget, MapCheckLayer, DustValue },
+  components: { UiErrorBox, ErrorBoundary, BgLayer, SettingsWindow, OcrBadges, OcrRegionPicker, RuneshapePrices, StashPrices, RegexBookmarkBar, RegexQuickPanel, FloatMenu, TimerWidget, GuideCard, MapCheckLayer, DustValue, RateBoxes },
   setup () {
     const { t, te } = useI18n()
     const leagues = useLeagues()
@@ -326,8 +327,7 @@ export default defineComponent({
     const itemKey = shallowRef(0)
     // 429 Retry-After:面板頂端 --warn 細條倒數;2026-10-15 提升成共用(懸浮選單標題列的限流點也用)
     const rateLimitWait = useRateLimitWait()
-    const ninja = usePoeninja()
-    const divineRate = computed(() => marketRateOf(ninja.snapshot.value as NinjaSnapshot | null, ninja.target.value))
+    const ratePairs = useRatePairs()
     // ---- overlay 狀態(APT WidgetManager 的最小子集) ----
     const panelShown = shallowRef(false)
     const advancedCheck = shallowRef(false)
@@ -475,6 +475,8 @@ export default defineComponent({
     const settingsVisible = computed(() => showSettings.value && !regionPickerOpen.value && (!isOverlay || panelShown.value))
     /** 查價面板(含標題列、側邊限流鈕)的 v-show 條件;第 30.6 步起背景圖層也照它卸載 / 掛載 */
     const panelVisible = computed(() => isOverlay ? panelShown.value && !settingsVisible.value : !settingsVisible.value)
+    // 匯率列的選擇面板跟著查價面板收起;換下一件物品、換遊戲也收(overlay 的 Esc 由 main 攔下,面板自己收不到)
+    watch([panelVisible, itemKey, ratePairs.game], () => { ratePairs.close() })
 
     /**
      * 開設定到指定分頁(托盤、OCR 框選返回);overlay 要讓面板可互動(main 已 / 另行 assertOverlayActive)。
@@ -566,7 +568,14 @@ export default defineComponent({
         // 2026-11-09:計時器熱鍵(不搶焦點)
         unsubscribers.push(Host.onTimerAction(timerAction))
         // 2026-11-10 speedrun:Client.txt 進入區域 → 自動開始 / 分段
-        unsubscribers.push(Host.onGameArea((e) => { timerArea(e.area, e.level) }))
+        unsubscribers.push(Host.onGameArea((e) => {
+          timerArea(e.area, e.level)
+          // 2026-12-06 章節助手(基塔弗訊息 level 0 = 還沒真的進城,不算)
+          if (e.level !== 0) guideArea(e.area)
+        }))
+        // 2026-12-06 章節助手:升級訊息(職業)、熱鍵
+        unsubscribers.push(Host.onGameLevel(guideLevel))
+        unsubscribers.push(Host.onGuideAction(guideAction))
         // 第 33 步:快速面板熱鍵(main 已讓 overlay 取得焦點)→ 收起查價面板 / 設定,開面板
         unsubscribers.push(Host.onRegexQuickOpen(() => {
           floatMenuOpen.value = false
@@ -751,8 +760,7 @@ export default defineComponent({
       },
       itemKey,
       rateLimitWait,
-      divineRate,
-      currencyIcon,
+      ratePairs,
       checkedItemComponent: computed(() => loadedGame.value === 'poe2' ? Poe2.CheckedItem : CheckedItem),
       // 未鑑定傳奇的選擇列(PoE2 = EE2、PoE1 = APT 的 UnidentifiedResolver;2026-10-08 補上 PoE1)
       unidentifiedResolverComponent: computed(() => loadedGame.value === 'poe2' ? Poe2.UnidentifiedResolver : Poe1UnidentifiedResolver),
@@ -993,6 +1001,7 @@ input[type=number]::-webkit-outer-spin-button {
   align-items: flex-start;
   gap: 0.5rem;
 }
+.rate-row.rate-setting { flex: 1 1 100%; margin: 0; }
 /* 底色用較亮的表面色(使用者 2026-11-16:背景圖模式下預設補的底色太暗、再要求更不透明):不跟面板不透明度,固定 90% */
 .rate-row > div {
   background: color-mix(in srgb, var(--surface-3-c) 90%, transparent);

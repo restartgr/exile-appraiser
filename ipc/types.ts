@@ -86,7 +86,7 @@ export interface HostConfigForMain {
    */
   ocrLang?: OcrLangSetting
   /** 介面語言:main 的托盤選單依它重建(main/src/tray-strings.ts)。 */
-  uiLanguage: 'cmn-Hant' | 'en'
+  uiLanguage: 'cmn-Hant' | 'cmn-Hans' | 'en'
   /**
    * WP-S:PoE2 靈魂之井揭露面板熱鍵(預設 `Ctrl + Shift + R`;空字串 = 不註冊)。只在 overlay 模式 + PoE2 + `revealAutoEnabled` 時註冊。
    * 2026-10-01 起 = **暫停 / 繼續褻瀆自動辨識**(原本是「按一次辨識一次」)。
@@ -169,6 +169,11 @@ export interface HostConfigForMain {
   speedrunAutoLog?: boolean
   /** Client.txt 手動路徑(空 = 自動找) */
   clientLogPath?: string
+  /** 2026-12-06 章節助手開著(只 PoE1)→ main 也監看 Client.txt(overlay 才看) */
+  campaignGuide?: boolean
+  /** 2026-12-06 章節助手上一區 / 下一區熱鍵(預設空;只在 overlay + PoE1 + 章節助手開著時註冊,不送任何按鍵) */
+  hotkeyGuidePrev?: string
+  hotkeyGuideNext?: string
 }
 
 /** 2026-11-10 speedrun 計時器熱鍵(main → renderer `timer-action`) */
@@ -176,6 +181,10 @@ export interface HostConfigForMain {
 export type TimerAction = 'toggle' | 'reset' | 'pause' | 'undo' | 'skip' | 'away' | 'back'
 /** Client.txt 進入區域(main → renderer `game-area`) */
 export interface GameAreaEvent { area: string, level: number }
+/** 2026-12-06 章節助手:Client.txt 升級訊息(main → renderer `game-level`;cls = 括號裡的職業 / 昇華名,客戶端語言) */
+export interface GameLevelEvent { name: string, cls: string, level: number }
+/** 2026-12-06 章節助手熱鍵(main → renderer `guide-action`) */
+export type GuideAction = 'prev' | 'next'
 /** Client.txt 監看狀態(設定頁) */
 export interface ClientLogStatus {
   /** 正在監看的檔案;沒有 = null */
@@ -273,6 +282,10 @@ export interface RuneshapeTimings {
   locateMs?: number
   /** WinRT 把區域當成直書 → 改走 ×1 定位 + 裁切重辨識 */
   retry?: 'vertical'
+  /** 有詞綴行漏讀數字 → 同一區域 ×1 補讀了幾行(GitHub issue #121) */
+  reread?: number
+  /** 補讀用的倍率 */
+  rereadScale?: number
 }
 
 /**
@@ -357,7 +370,7 @@ export type StashDumpResult = { ok: true, file: string } | { ok: false, reason: 
  */
 export interface ScanMaskReport {
   /** 2026-11-09:`timer` = 計時器(可拖到 OCR 區域上;只有外框,沒有 seq / ack) */
-  source: 'reveal' | 'rune' | 'stash' | 'timer'
+  source: 'reveal' | 'rune' | 'stash' | 'timer' | 'guide'
   /** 這份反映到哪一個掃描事件為止(`PanelScanEvent.seq`,ack;main 送出 rows 後等它才擷取下一張);純外觀變動可省略 */
   seq?: number
   /** overlay 視窗的 CSS 大小(`innerWidth` / `innerHeight`;main 以 client.w / innerWidth 換算成 client 實體像素) */
@@ -405,6 +418,8 @@ export interface OverlayContentState {
   menu?: boolean
   /** 2026-11-18:PoE1 地圖詞綴檢查(舊 renderer 沒有這欄 = false) */
   map?: boolean
+  /** 2026-12-06:章節助手小卡(舊 renderer 沒有這欄 = false) */
+  guide?: boolean
 }
 
 /** WP-R2:設定頁顯示的掃描統計(`runeshape-stats`)。 */
@@ -487,7 +502,7 @@ export interface ConfigChangedEvent {
  * 2026-11-18 重整成三組:設定(一般 / 遊戲與視窗 / 熱鍵 / 啟動與更新)、功能(查價 / 倉庫 / 聊天指令 / 自動辨識 / 計時器)、
  * 工具(正則 / 拆粉排行 / 記錄與效能 / 關於)。舊值 `stash-chat` 仍可送(`LegacySettingsTabId`),renderer `resolveSettingsTab` 映射到新分頁。
  */
-export type SettingsTabId = 'general' | 'game' | 'hotkeys' | 'startup' | 'price-check' | 'stash' | 'chat' | 'recognition' | 'timer' | 'regex' | 'dust' | 'track' | 'log' | 'about'
+export type SettingsTabId = 'general' | 'game' | 'hotkeys' | 'startup' | 'price-check' | 'stash' | 'chat' | 'recognition' | 'timer' | 'guide' | 'regex' | 'dust' | 'boss' | 'atlas' | 'track' | 'filter' | 'log' | 'about'
 /** 已不存在的分頁 id(`stash-chat` 拆成倉庫 / 聊天指令) */
 export type LegacySettingsTabId = 'stash-chat'
 
@@ -586,6 +601,17 @@ export interface HostApi {
   dustUiLoad: () => Promise<string | null>
   /** 原子寫入:`dust_ui.json.tmp` → rename。 */
   dustUiSave: (contents: string) => Promise<void>
+  /** 王戰收益面板記憶(`core/src/boss/profit.ts` 的 `BossOverrides` JSON)。`userData/boss_profit_ui.json`,沒有檔案回 null。 */
+  bossProfitUiLoad?: () => Promise<string | null>
+  /** 原子寫入:`boss_profit_ui.json.tmp` → rename。 */
+  bossProfitUiSave?: (contents: string) => Promise<void>
+  /** 輿圖策略專案(`core/src/atlas/persist.ts`;PobTools 格式 `pobtools-atlas-builds`)。`userData/atlas_build_poe1.json`,沒有檔案回 null。 */
+  atlasBuildsLoad?: () => Promise<string | null>
+  /** 原子寫入:`atlas_build_poe1.json.tmp` → rename。 */
+  atlasBuildsSave?: (contents: string) => Promise<void>
+  /** 輿圖策略介面記憶(面板寬 / 頁籤 / 中英)。`userData/atlas_ui.json`。 */
+  atlasUiLoad?: () => Promise<string | null>
+  atlasUiSave?: (contents: string) => Promise<void>
   /** poe.ninja 價格表快照(`core/src/ninja/cache.ts`)。`userData/cache/ninja/<game>_<league>.json`,沒有檔案回 null。 */
   ninjaCacheLoad: (game: GameId, league: string) => Promise<string | null>
   /** 原子寫入(`.tmp<pid>` → rename);啟動時 main 清 30 天以上的檔。 */
@@ -639,6 +665,8 @@ export interface HostApi {
   onStashEnable?: (cb: () => void) => () => void
   /** 另一端(Electron 視窗或其他預覽分頁)存了設定;自己存的不會收到。 */
   onConfigChanged: (cb: (e: ConfigChangedEvent) => void) => () => void
+  /** 另一端存了正則勾選 / 書籤(`contents` = regex_state.json 全文) */
+  onRegexStateChanged: (cb: (e: ConfigChangedEvent) => void) => () => void
   /** 啟動(或沿用)瀏覽器預覽伺服器並用預設瀏覽器開啟,回傳網址。 */
   openPreview: () => Promise<{ url: string }>
   /** 預覽伺服器目前的網址(沒在跑回 null)。 */
@@ -677,6 +705,10 @@ export interface HostApi {
   onTimerAction?: (cb: (action: TimerAction) => void) => () => void
   /** 2026-11-10:Client.txt 進入區域(只有 overlay + 自動開始 / 分段開著時才有) */
   onGameArea?: (cb: (e: GameAreaEvent) => void) => () => void
+  /** 2026-12-06 章節助手:Client.txt 升級訊息(監看條件同 onGameArea,另含章節助手開著) */
+  onGameLevel?: (cb: (e: GameLevelEvent) => void) => () => void
+  /** 2026-12-06 章節助手熱鍵 */
+  onGuideAction?: (cb: (action: GuideAction) => void) => () => void
   /** 2026-11-10:Client.txt 監看狀態;預覽端沒有 */
   clientLogStatus?: () => Promise<ClientLogStatus>
   /** 2026-11-10:檔案對話框選 Client.txt → 路徑(取消 = null);預覽端沒有 */
@@ -716,6 +748,17 @@ export interface HostApi {
   openConfigFolder?: () => Promise<void>
   /** 設定 › 一般 › 建立桌面捷徑(只有 Electron 視窗;dev = 開發模式不建立) */
   createDesktopShortcut?: () => Promise<{ ok: true, path: string } | { ok: false, reason: 'dev' | 'failed' }>
+  /** 2026-12-15 過濾器同步(分支開發中;main/src/filter-sync/):狀態、配對、檢查、還原、解除。只有 Electron 視窗(`preview: false`) */
+  filterSyncGet?: () => Promise<FilterSyncView>
+  filterSyncPair?: (code: string) => Promise<FilterSyncActionResult>
+  filterSyncCheck?: () => Promise<FilterSyncActionResult>
+  filterSyncUnlink?: () => Promise<FilterSyncActionResult>
+  filterSyncRestore?: (id: string) => Promise<FilterSyncActionResult>
+  /** 資料夾裡的同名檔案不是 EA 寫的:true = 備份後覆蓋、false = 放棄這一版 */
+  filterSyncResolve?: (overwrite: boolean) => Promise<FilterSyncActionResult>
+  /** 選資料夾(對話框);reset = 回到預設資料夾 */
+  filterSyncPickFolder?: (reset?: boolean) => Promise<FilterSyncActionResult>
+  onFilterSyncState?: (cb: (v: FilterSyncView) => void) => () => void
   /** 第 29 步:效能診斷狀態。瀏覽器預覽 shim 沒有這三個方法(`preview: false`)。 */
   perfGet?: () => Promise<PerfState>
   /** 第 29 步:開 / 關效能診斷(存進 userData/perf.json,立即生效);回傳新狀態 */
@@ -768,3 +811,33 @@ declare global {
     host?: HostApi
   }
 }
+
+/** 2026-12-15 過濾器同步(main/src/filter-sync/service.ts `FilterSyncService.view`)給設定 › 過濾器顯示的狀態;不含憑證 */
+export interface FilterSyncView {
+  linked: boolean
+  /** 憑證有用 safeStorage 存檔(false = 不能存,下次啟動要重新配對) */
+  persisted: boolean
+  game: 'poe1' | 'poe2' | null
+  name: string | null
+  file: string | null
+  folder: string | null
+  folderCustom: boolean
+  folderExists: boolean
+  lastCheckAt: number | null
+  lastCheckTrigger: string | null
+  lastCheckOutcome: 'updated' | 'unchanged' | 'conflict' | 'error' | null
+  lastUpdateAt: number | null
+  /** settings = 玩家改了設定、prices = 物價自動套用、restore = 還原備份 */
+  lastReason: 'settings' | 'prices' | 'author' | 'restore' | null
+  /** 伺服器產生這一版的時間(X-Filter-Updated) */
+  filterUpdated: string | null
+  message: { kind: 'error' | 'info', text: string } | null
+  /** 有一版等玩家決定要不要覆蓋(資料夾裡的同名檔案不是 EA 寫的) */
+  conflict: { file: string, receivedAt: number } | null
+  backups: Array<{ id: string, at: number, size: number }>
+  busy: boolean
+  nextCheckAt: number | null
+  manualReadyAt: number | null
+}
+
+export type FilterSyncActionResult = { ok: true, view: FilterSyncView } | { ok: false, error: string, view: FilterSyncView }

@@ -196,6 +196,32 @@ const parsers: Array<ParserFn | { virtual: VirtualParserFn }> = [
 ];
 
 export function parseClipboard(clipboard: string): Result<ParsedItem, string> {
+  return parseClipboardImpl(clipboard).item;
+}
+
+/**
+ * exile-appraiser(2026-12-15):沒有任何解析函式認領的段落(測試用)。段落沒人認領會被靜默略過、不進 unknownModifiers,
+ * 1.0 換界石屬性段改了第一行就是這樣整段沒讀到;`poe2/test/unparsed-sections.test.ts` 用它鎖實機樣本。
+ */
+export function unparsedSections(clipboard: string): string[][] {
+  return parseClipboardImpl(clipboard).left;
+}
+
+function parseClipboardImpl(clipboard: string): {
+  item: Result<ParsedItem, string>;
+  left: string[][];
+} {
+  let left: string[][] = [];
+  const item = parseClipboardInner(clipboard, (rest) => {
+    left = rest;
+  });
+  return { item, left };
+}
+
+function parseClipboardInner(
+  clipboard: string,
+  report: (left: string[][]) => void,
+): Result<ParsedItem, string> {
   try {
     performance.mark("parse-start");
     let sections = itemTextToSections(clipboard);
@@ -231,6 +257,7 @@ export function parseClipboard(clipboard: string): Result<ParsedItem, string> {
       }
     }
     performance.mark("parse-end");
+    report(sections);
     return Object.freeze(parsed);
   } catch (e) {
     console.log(e);
@@ -238,9 +265,28 @@ export function parseClipboard(clipboard: string): Result<ParsedItem, string> {
   }
 }
 
+// exile-appraiser: 英文 client_strings 的 UNSCALABLE_VALUE(data/poe2/en/client_strings.js),繁中客戶端也會印出來(#156)
+const UNSCALABLE_VALUE_EN = " — Unscalable Value";
+
 function itemTextToSections(text: string) {
   performance.mark("itemTextToSections");
-  const lines = text.split(/\r?\n/);
+  // exile-appraiser: 譯文引用了不存在的關鍵字時,遊戲會把標記原樣印出來(「混沌[Resistance|抗性]為0」,GitHub issue #123)→ 整份先換成顯示文字;
+  // 沒有 | 的 [關鍵字] 同樣只留裡面的字(GGPK 英文「[Impales] # times on Hit」引用的關鍵字也不存在)
+  // exile-appraiser: 1.0 譯文夾著零寬空白(「…所掉落的\u200b探險日誌數量」,GitHub issue #132)→ 去掉,否則逐字比對不到
+  const lines = text.replace(/\[(?:[^[\]|\r\n]*\|)?([^[\]|\r\n]+)\]/g, "$1").replace(/[\u200b\u200c\u200d\ufeff]/g, "").split(/\r?\n/);
+  // exile-appraiser: 名牌區名稱後面的「‹…›」(「深淵之喚 ‹3.6C›」,GitHub issue #136;遊戲的物品標記,不是名稱)→ 去掉
+  for (let i = 0; i < lines.length && lines[i] !== "--------"; i++) {
+    lines[i] = lines[i].replace(/\s*‹[^›]*›$/, "");
+  }
+  for (let i = 0; i < lines.length; i++) {
+    // exile-appraiser: 技能等級被加過時賦予技能那行多印「 (最大等級 N)」(GGPK clientstrings2 ItemDisplayGrantsSkillModified
+    // 「等級 {1} {0} (最大等級 {2})」/「Level {1} {0} (Max Level {2})」;GitHub issue #150 #152 #160)→ 去掉,上限不影響查價
+    lines[i] = lines[i].replace(/^((?:賦予技能: 等級|Grants Skill: Level) \d+ .+?) \((?:最大等級|Max Level) \d+\)$/, "$1");
+    // exile-appraiser: 繁中客戶端裡還沒翻譯的英文句,行尾也是英文的「— Unscalable Value」(GitHub issue #156)→ 換成客戶端語言的寫法
+    if (lines[i].endsWith(UNSCALABLE_VALUE_EN) && !lines[i].endsWith(_$.UNSCALABLE_VALUE)) {
+      lines[i] = lines[i].slice(0, -UNSCALABLE_VALUE_EN.length) + _$.UNSCALABLE_VALUE;
+    }
+  }
   if (lines[lines.length - 1] === "") {
     lines.pop();
   }
@@ -409,7 +455,11 @@ function parseMap(section: string[], item: ParsedItem) {
 function parseWaystone(section: string[], item: ParsedItem) {
   performance.mark("parseWaystone");
 
-  if (section[0].startsWith(_$.WAYSTONE_REVIVES) && item.info.map?.tier) {
+  // exile-appraiser: 1.0 起屬性段第一行是「怪物等級: N」,復活數移到第二行 → 整段找(2026-12-15 使用者回報 T15 換界石沒送階級)
+  if (
+    section.some((line) => line.startsWith(_$.WAYSTONE_REVIVES)) &&
+    item.info.map?.tier
+  ) {
     // we are a map now
     item.mapTier = item.info.map.tier;
 
@@ -545,6 +595,18 @@ function pickCorrectVariant(item: ParserState) {
       continue;
 
     if (cond.sectionText && !item.rawText.includes(cond.sectionText)) continue;
+
+    // exile-appraiser: 規則 P20
+    if (cond.minStr && !((item.requires?.str ?? 0) >= cond.minStr)) continue;
+    if (cond.maxStr && !(item.requires && item.requires.str <= cond.maxStr))
+      continue;
+    // 同名但不同種類(詛咒之刃 = 匕首 / 雙手劍):種類原本取自第一筆,跟著換
+    if (
+      variant.craftable &&
+      item.category === item.info.craftable?.category
+    ) {
+      item.category = variant.craftable.category;
+    }
 
     item.info = variant;
   }
@@ -1906,8 +1968,8 @@ function markupConditionParser(text: string) {
  * Observed in the Traditional Chinese client (2026-09, 0.4 patch line): the
  * unique name of Cracklecreep is copied as `[1.00E|裂紋怪客]` while the trade
  * data and every other client only know `裂紋怪客`, so the lookup failed with
- * "Unknown item". Only applied to the name and base type lines — modifier
- * lines never carry this wrapper and may legitimately contain brackets.
+ * "Unknown item". Only applied to the name and base type lines.
+ * exile-appraiser: 2026-12 起詞綴行也見過(issue #123),`[關鍵字|顯示文字]` 已在 itemTextToSections 整份換掉;這裡保留給直接呼叫的地方。
  */
 export function stripBracketMarkup(text: string): string {
   return text
@@ -2120,6 +2182,8 @@ export function getMaxSockets(item: ParsedItem) {
     case ItemCategory.Warstaff:
     case ItemCategory.Staff:
     case ItemCategory.Talisman:
+    // exile-appraiser: 1.0.0.2 陷阱(白色就有「插槽: S S」;沒列上限 = 0 → 插槽段整段略過、沒有符文插槽條件)
+    case ItemCategory.Trap:
       return 2;
     case ItemCategory.Helmet:
     case ItemCategory.Shield:
@@ -2170,6 +2234,7 @@ export function isArmourOrWeaponOrCaster(
     case ItemCategory.Spear:
     case ItemCategory.Flail:
     case ItemCategory.Talisman:
+    case ItemCategory.Trap: // exile-appraiser: 1.0.0.2 陷阱(有物理傷害 / 暴擊率 / 攻擊速度)
       return "weapon";
     case ItemCategory.Wand:
     case ItemCategory.Staff:
@@ -2234,9 +2299,10 @@ function determineAugments(
   // const augmentTradeId = statCalcs[0].stat.trade.ids[ModifierType.Augment][0];
   // const possibleAugments = AUGMENT_DATA_BY_TRADE_ID[augmentTradeId];
 
-  const allTradeIds = statCalcs.map(
-    (c) => c.stat.trade.ids[ModifierType.Augment][0],
-  );
+  // exile-appraiser: 交易站拿掉 id 的符文詞綴(1.0 刪掉的羈絆詞綴等)沒有 rune id,略過而不是整件物品解析失敗
+  const allTradeIds = statCalcs
+    .map((c) => c.stat.trade.ids[ModifierType.Augment]?.[0])
+    .filter((id): id is string => id !== undefined);
   const allPossibleAugments = allTradeIds
     .map((id) => AUGMENT_DATA_BY_TRADE_ID[id])
     .filter((v) => v !== undefined);

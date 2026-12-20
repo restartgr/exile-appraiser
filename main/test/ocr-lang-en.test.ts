@@ -108,11 +108,11 @@ describe('語言包選擇(ocr-lang.ts)', () => {
     expect(isRowText('lx Divine Orb')).toBe(false)
     expect(isRowText('1x 神聖石')).toBe(true)
   })
-  it('loadLocateIndex:兩種語言各一份索引(英文 669、繁中 706),檔案只讀一次', async () => {
+  it('loadLocateIndex:兩種語言各一份索引(英文 727、繁中 787),檔案只讀一次', async () => {
     const logs: string[] = []
     const [zh, en] = await Promise.all([loadLocateIndex(ROOT, (m) => { logs.push(m) }), loadLocateIndex(ROOT, (m) => { logs.push(m) }, 'en')])
-    expect(zh!.list.length).toBe(706)
-    expect(en!.list.length).toBe(669)
+    expect(zh!.list.length).toBe(787)
+    expect(en!.list.length).toBe(727)
     expect(en!.lang).toBe('en')
     expect(await loadLocateIndex(ROOT, () => {}, 'en')).toBe(en)
     expect(logs.filter(l => l.includes('面板定位模板'))).toHaveLength(2)
@@ -183,7 +183,7 @@ describe('符文塑形偵測器:英文', () => {
     const c = det.classify(CURRENCY_EN.lines)
     expect(c.found).toBe(true)
     expect(c.hits).toBe(10)
-    expect(c.rows).toHaveLength(12)
+    expect(c.rows).toHaveLength(10) // 2026-12-19 起分頁標題與 Search here 不送
     expect(RUNESHAPE_DETECTOR.classify(CURRENCY_EN.lines).found).toBe(false)
     expect(det.verticalRetry!(CURRENCY_EN.lines)).toBe(false)
     const loc = det.locate(RUNES_EN.lines1, { x: 0, y: 0, w: RUNES_EN.w, h: RUNES_EN.h })!
@@ -192,7 +192,7 @@ describe('符文塑形偵測器:英文', () => {
   it('繁中(預設 / textLang zh)= 改版前的偵測器行為', () => {
     const det = createRuneshapeDetector()
     const zhRows = [{ text: '1x 神聖石', x: 400, y: 10, w: 100, h: 20 }, { text: '2x 混沌石', x: 400, y: 60, w: 100, h: 20 }]
-    expect(det.classify(zhRows)).toEqual(RUNESHAPE_DETECTOR.classify(zhRows))
+    expect(JSON.stringify(det.classify(zhRows))).toBe(JSON.stringify(RUNESHAPE_DETECTOR.classify(zhRows)))
     expect(det.activity).toBe(RUNESHAPE_DETECTOR.activity)
     expect(det.pauseOnPricePanel).toBe(true)
   })

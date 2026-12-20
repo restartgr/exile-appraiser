@@ -27,6 +27,8 @@ export interface ShortcutAction {
   | { type: 'timer-toggle' } | { type: 'timer-reset' }
   /** 2026-11-10 speedrun:暫停 / 撤銷分段 / 跳過分段 */
   | { type: 'timer-pause' } | { type: 'timer-undo' } | { type: 'timer-skip' }
+  /** 2026-12-06 章節助手:上一區 / 下一區(renderer `guide-action`;不送按鍵) */
+  | { type: 'guide-prev' } | { type: 'guide-next' }
 }
 
 /** 聊天指令 / 倉庫搜尋最多各幾條(設定檔被手改成超大陣列時不註冊一大堆熱鍵) */
@@ -48,7 +50,8 @@ export function normalizeHotkey (hotkey: string): string {
 type ActionCfg = Pick<HostConfigForMain, 'hotkey' | 'hotkeyHold' | 'hotkeyLocked' | 'overlayKey' | 'game' | 'hotkeyOcrReveal' | 'hotkeyOcrRegion'> &
   Partial<Pick<HostConfigForMain, 'runeshapeEnabled' | 'hotkeyRuneshapeToggle' | 'hotkeyRuneshapeRegion' | 'revealAutoEnabled' | 'commands' | 'stashSearch' |
   'hotkeyRegexQuick' | 'regexBookmarkHotkeys' | 'hotkeyStashToggle' | 'hotkeyStashRegion' | 'stashPricesEnabled' |
-  'hotkeyPoedb' | 'hotkeyWiki' | 'hotkeyMapCheck' | 'hotkeyTimerToggle' | 'hotkeyTimerReset' | 'timerDisplay' | 'hotkeyTimerPause' | 'hotkeyTimerUndo' | 'hotkeyTimerSkip'>>
+  'hotkeyPoedb' | 'hotkeyWiki' | 'hotkeyMapCheck' | 'hotkeyTimerToggle' | 'hotkeyTimerReset' | 'timerDisplay' | 'hotkeyTimerPause' | 'hotkeyTimerUndo' | 'hotkeyTimerSkip' |
+  'campaignGuide' | 'hotkeyGuidePrev' | 'hotkeyGuideNext'>>
 
 /**
  * 依設定組出要註冊的熱鍵(先到先得;空字串 / 重複 / 遊戲保留的不註冊)。
@@ -150,6 +153,11 @@ export function buildShortcutActions (cfg: ActionCfg, mode: WindowMode): Shortcu
       if (cfg.hotkeyTimerUndo) actions.push({ shortcut: normalizeHotkey(cfg.hotkeyTimerUndo), keepModKeys: false, action: { type: 'timer-undo' } })
       if (cfg.hotkeyTimerSkip) actions.push({ shortcut: normalizeHotkey(cfg.hotkeyTimerSkip), keepModKeys: false, action: { type: 'timer-skip' } })
     }
+    // 2026-12-06 章節助手(PoE1 / PoE2)
+    if (cfg.campaignGuide === true) {
+      if (cfg.hotkeyGuidePrev) actions.push({ shortcut: normalizeHotkey(cfg.hotkeyGuidePrev), keepModKeys: false, action: { type: 'guide-prev' } })
+      if (cfg.hotkeyGuideNext) actions.push({ shortcut: normalizeHotkey(cfg.hotkeyGuideNext), keepModKeys: false, action: { type: 'guide-next' } })
+    }
   }
   const seen = new Set<string>()
   return actions.filter(a => {
@@ -178,9 +186,23 @@ export function reservedShortcuts (cfg: ActionCfg): string[] {
     cfg.hotkeyRuneshapeToggle ?? '', cfg.hotkeyRuneshapeRegion ?? '', cfg.hotkeyStashToggle ?? '', cfg.hotkeyStashRegion ?? '', ...(cfg.commands ?? []).map(c => c?.hotkey ?? ''), ...(cfg.stashSearch ?? []).map(s => s?.hotkey ?? ''),
     cfg.hotkeyRegexQuick ?? '', ...regexBookmarkHotkeysFor(cfg).map(b => b.hotkey),
     cfg.hotkeyPoedb ?? '', cfg.hotkeyWiki ?? '', cfg.hotkeyMapCheck ?? '', cfg.hotkeyTimerToggle ?? '', cfg.hotkeyTimerReset ?? '',
-    cfg.hotkeyTimerPause ?? '', cfg.hotkeyTimerUndo ?? '', cfg.hotkeyTimerSkip ?? ''
+    cfg.hotkeyTimerPause ?? '', cfg.hotkeyTimerUndo ?? '', cfg.hotkeyTimerSkip ?? '', cfg.hotkeyGuidePrev ?? '', cfg.hotkeyGuideNext ?? ''
   ]
   return [...new Set(all.filter(Boolean).map(k => normalizeHotkey(k)).filter(isGameReservedHotkey))]
+}
+
+/**
+ * 依序按下複製鍵 `combo` 時會不會湊成已註冊的熱鍵(`heldMods` = 使用者仍按著的修飾鍵)。回傳被湊成的熱鍵,沒有 → null。
+ * 例:遊戲的顯示進階詞綴鍵設成 F8,而 Ctrl + F8 是本程式的熱鍵。
+ */
+export function ownShortcutHitBy (combo: string, heldMods: string[], actions: ShortcutAction[]): string | null {
+  const keys = combo.split(' + ')
+  const mods = [...heldMods, ...keys.filter(isModKey)]
+  for (const key of keys.filter(k => !isModKey(k))) {
+    const pressed = hotkeyToString([...mods, key])
+    if (actions.some(a => a.shortcut === pressed)) return pressed
+  }
+  return null
 }
 
 /** 兩份動作清單(熱鍵字串 + 動作內容 + keepModKeys)完全相同 → true。設定頁每打一個字都會送 host-config,相同就不必重註冊全域熱鍵。 */

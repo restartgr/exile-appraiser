@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, describe, expect, it } from 'vitest'
 import { init } from '@/assets/data'
 import type { HttpFetch, HttpResponse } from '@exile-appraiser/core/http'
-import { withRetryAfter, parseRetryAfter } from '@exile-appraiser/core/http'
+import { withRetryAfter, parseRetryAfter, formatWait, rateLimitMessage } from '@exile-appraiser/core/http'
 import { tradeSession, resetTradeSessions } from '@/web/price-check/trade/common'
 import { requestTradeResultList, requestResults } from '@/web/price-check/trade/pathofexile-trade'
 import { createPresets, createTradeRequest, searchPrices, bulkPrices, bulkHaveCurrencies } from '../src/index'
@@ -198,6 +198,17 @@ describe('search → fetch', () => {
       .rejects.toThrow('Query is too complex.')
   })
 
+  it('GitHub issue #97:回應沒有 error 也沒有 result 清單 → 說得出 HTTP 狀態的錯誤,不是讀 length 的 TypeError', async () => {
+    for (const bad of [{ id: 'x', total: 0 }, { message: 'Service Unavailable' }, {}]) {
+      resetTradeSessions()
+      const ctx = { http: fakeHttp(() => response(200, bad, RATE_HEADERS)), realm: 'tw' as const, latencySeconds: 0, accountName: '' }
+      await expect(requestTradeResultList(ctx, { query: { status: { option: 'available' }, stats: [{ type: 'and', filters: [] }] }, sort: { price: 'asc' } } as any, '+league+'))
+        .rejects.toThrow(/HTTP 200.*沒有結果清單/)
+    }
+    const fetchCtx = { http: fakeHttp(() => response(503, { message: 'down' })), realm: 'intl' as const, latencySeconds: 0, accountName: '' }
+    await expect(requestResults(fetchCtx, 'q', ['a'])).rejects.toThrow(/HTTP 503.*沒有結果清單/)
+  })
+
   it('requestResults 的快取鍵含 realm', async () => {
     const log: Recorded[] = []
     const http = fakeHttp((url) => response(200, fetchBody(url.match(/fetch\/([^?]+)/)![1].split(','))), log)
@@ -252,5 +263,25 @@ describe('429 Retry-After', () => {
       { sleep: async () => { throw new Error('不應等待') }, maxWaitSeconds: 60 })
     expect((await tooLong('https://example.invalid/x')).status).toBe(429)
     expect(calls).toBe(1)
+  })
+
+  it('#142 還是 429:json() 丟中文說明(要等多久、約幾點解除),不再是伺服器的 Rate limit exceeded', async () => {
+    const limited = withRetryAfter(async () => response(429, { error: { code: 3, message: 'Rate limit exceeded' } }, { 'retry-after': '600' }),
+      { sleep: async () => { throw new Error('不應等待') } })
+    const res = await limited('https://example.invalid/x')
+    await expect(res.json()).rejects.toThrow(/交易站目前限制查詢次數.*請等 10 分鐘.*解除/)
+    expect(await res.text()).toContain('Rate limit exceeded')
+
+    let calls = 0
+    const again = withRetryAfter(async () => { calls++; return response(429, {}, { 'retry-after': calls === 1 ? '2' : '90' }) },
+      { sleep: async () => {} })
+    await expect((await again('https://example.invalid/x')).json()).rejects.toThrow(/請等 1 分 30 秒/)
+    expect(calls).toBe(2)
+  })
+
+  it('rateLimitMessage / formatWait', () => {
+    expect(formatWait(45)).toEqual({ zh: '45 秒', en: '45 s' })
+    expect(formatWait(600)).toEqual({ zh: '10 分鐘', en: '10 min' })
+    expect(rateLimitMessage(600, new Date(2026, 11, 16, 9, 55))).toContain('約 10:05 解除')
   })
 })

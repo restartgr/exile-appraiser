@@ -13,7 +13,7 @@
  * - `theme` / `accent` / `fsBase` = 外觀(src/web/useTheme.ts 寫到 <html>)
  */
 import { nextTick, reactive, shallowRef, watch } from 'vue'
-import { REALMS, useEnglishNames, type Game, type Language, type Realm } from '@exile-appraiser/core/realm'
+import { REALMS, normPoe2TradeWeb, useEnglishNames, type Game, type Language, type Poe2TradeWeb, type Realm } from '@exile-appraiser/core/realm'
 import type { PriceCheckWidget } from './overlay/interfaces'
 import type { ChatCommand, HostConfigForMain, HotkeyRegistration, OcrLangSetting, OcrRegion, RegexBookmarkHotkey, StashSearchEntry } from '@ipc/types'
 import { regexBookmarkHotkeyList } from './regex/bookmark-hotkeys'
@@ -25,20 +25,31 @@ import { defaultOcrBadgeStyle, normOcrBadgeStyle, type OcrBadgeStyle } from './o
 import { normSettingsFontSize, normSettingsWindow, type SettingsWindowRect } from './settings/settings-window-geom'
 import { RELATED_SCALE_DEFAULT, normRelatedItemsScale } from './related-items-scale'
 import { normFloatMenuPos, normOverlayPos, type FloatMenuPos, type OverlayPos } from './overlay/float-menu-geom'
+import { defaultGuideConfig, normGuideConfig, type CampaignGuideConfig } from './overlay/guide-config'
+import { RUNE_UNIT_AUTO, normRuneUnit } from './overlay/rune-unit'
+import { defaultRatePairs, normRatePairs, type RatePairConfig } from './overlay/market-rate'
 import { defaultPriceTrack, normPriceTrack, type PriceTrackConfig } from './overlay/price-track'
-import { TIMER_DISPLAYS, TIMER_MODES, clampInt, normTimerSound, type TimerDisplay, type TimerMode, type TimerSound } from './overlay/timer-display'
-import { migratePoe1TownPreset, normRoute, presetRoute, type Route } from '../../../core/src/speedrun/routes'
+import { TIMER_DISPLAYS, TIMER_MODES, TIMER_SCALE_DEFAULT, TIMER_SCALE_MAX, TIMER_SCALE_MIN, clampInt, normTimerSound, type TimerDisplay, type TimerMode, type TimerSound } from './overlay/timer-display'
+import { migratePoe1TownPreset, migratePoe2InterludePreset, normRoute, presetRoute, type Route } from '../../../core/src/speedrun/routes'
 import { defaultListingLayout, normListingLayout } from './price-panel/listing-layout'
 import { DEFAULT_SHOW_MECHANISM, normShowMechanism } from './price-panel/mechanism-visibility'
 import { defaultOnlineFilterMemory, normOnlineFilterMemory } from './price-panel/online-filter-memory'
+import { defaultListingCurrencyPairs, normListingCurrencyPairs } from './price-panel/currency-pair'
 import { normMapCheckBookmark, type MapCheckRef } from './map-check-bookmark'
 
 /** 介面字串語言(與客戶端語言 `language` 分開)。 */
-export type UiLanguage = 'cmn-Hant' | 'en'
+export type UiLanguage = 'cmn-Hant' | 'cmn-Hans' | 'en'
 
-/** 全新啟動(沒有設定檔)時的介面語言:系統語系是中文就繁中,否則英文。 */
+export const UI_LANGUAGES: readonly UiLanguage[] = ['cmn-Hant', 'cmn-Hans', 'en']
+
+export function isUiLanguage (v: unknown): v is UiLanguage {
+  return (UI_LANGUAGES as readonly unknown[]).includes(v)
+}
+
+/** 全新啟動(沒有設定檔)時的介面語言:系統語系是簡中(zh-CN / zh-SG / zh-Hans)就簡中,其他中文繁中,否則英文。 */
 function systemUiLanguage (): UiLanguage {
   const lang = typeof navigator !== 'undefined' ? navigator.language : ''
+  if (/^zh-(cn|sg|hans)\b/i.test(lang)) return 'cmn-Hans'
   return /^zh/i.test(lang) ? 'cmn-Hant' : 'en'
 }
 
@@ -63,6 +74,8 @@ export interface Config {
   leagueSeenBy: Record<Game, Partial<Record<Realm, string>>>
   accountName: string
   restoreClipboard: boolean
+  /** 2026-12-15:PoE2 國際服交易站網頁網域(core `setPoe2TradeWeb`;只影響開給玩家的網頁) */
+  poe2TradeWeb: Poe2TradeWeb
   /** 快速查價主鍵(APT 語意:不含修飾鍵,如 `D`);實際熱鍵 = hotkeyHold + hotkey。 */
   hotkey: string
   /** 快速查價按住的修飾鍵(`Ctrl` / `Alt`);放開後移動滑鼠面板就關。 */
@@ -102,6 +115,8 @@ export interface Config {
   runeshapeIntervalMs: number
   /** WP-R2:徽章顏色門檻(崇高石):< low 暗色、≥ high 金色、之間一般。 */
   runeshapeThresholds: RuneshapeThresholds
+  /** 符文塑形徽章換算成哪一種通貨:`auto`(崇高石,滿 1 神聖石改神聖石)或 `currency|<英文名>`(overlay/rune-unit.ts) */
+  runeshapePriceUnit: string
   /** PoE1 倉庫價格疊層(碎片頁「一般」;預設開;只在 PoE1 + overlay 有作用)。 */
   stashPricesEnabled: boolean
   /** PoE1 倉庫價格疊層:掃描間隔 ms(100–3000,預設 1000)。 */
@@ -182,6 +197,8 @@ export interface Config {
    * 「最貴」每組筆數。只在 renderer 用,不進 host-config(overlay/price-track.ts)。
    */
   priceTrack: PriceTrackConfig
+  /** 2026-12-19:匯率列(查價面板最上方、懸浮選單市況)比較哪兩種通貨:兩代各自 1–3 組(overlay/market-rate.ts) */
+  ratePairs: RatePairConfig
   /** 2026-11-09(移植 APT):游標下物品開 poedb / poe2db 頁的熱鍵(預設空 = 不註冊;兩種視窗模式都有) */
   hotkeyPoedb: string
   /** 2026-11-13(移植 APT / EE2 `openWiki`):游標下物品開 poewiki / poe2wiki 頁的熱鍵(預設空;註冊條件同 poedb) */
@@ -197,6 +214,8 @@ export interface Config {
   timerDisplay: TimerDisplay
   /** 計時器位置(overlay 內左上角比例 0–1;懸浮選單開著時拖曳、放開才寫)。null = 畫面上方中間 */
   timerPos: OverlayPos | null
+  /** 2026-12-11 計時器大小(百分比 TIMER_SCALE_MIN–MAX,預設 100;懸浮選單開著時拖右下角把手,或設定 › 計時器) */
+  timerScale: number
   /** 2026-11-10 speedrun 計時器:暫停 / 撤銷分段 / 跳過分段熱鍵(預設空) */
   hotkeyTimerPause: string
   hotkeyTimerUndo: string
@@ -205,6 +224,11 @@ export interface Config {
   speedrun: { poe1: Route, poe2: Route }
   /** Client.txt 手動路徑(空 = 自動找:執行中的遊戲目錄 → 預設安裝位置) */
   clientLogPath: string
+  /** 2026-12-06 章節助手(只 PoE1;overlay/guide-config.ts) */
+  campaignGuide: CampaignGuideConfig
+  /** 章節助手上一區 / 下一區熱鍵(預設空;只在 overlay + PoE1 + 章節助手開著) */
+  hotkeyGuidePrev: string
+  hotkeyGuideNext: string
   /** 計時器顯示的分段列數(1–20) */
   speedrunRows: number
   /** 2026-11-28 計時器模式(speedrun / 一般計時器 / 倒數計時);非 speedrun 不讀 Client.txt */
@@ -249,7 +273,8 @@ export function defaultPriceCheck (): PriceCheckWidget {
     savedAugments: {},
     listingLayout: defaultListingLayout(), // 查價面板 B 改版 P4:掛單方塊 / 長條
     showMechanism: DEFAULT_SHOW_MECHANISM, // 2026-10-16:查價面板「機制」開關
-    onlineFilterMemory: defaultOnlineFilterMemory() // 2026-10-29:掛單卡「線上」選單自動記住
+    onlineFilterMemory: defaultOnlineFilterMemory(), // 2026-10-29:掛單卡「線上」選單自動記住
+    listingCurrencyPair: defaultListingCurrencyPairs() // 2026-12-15:掛單卡只看 D/C、D/E、E/C 標價
   }
 }
 
@@ -362,7 +387,7 @@ export function normRuneshapeThresholds (v: unknown, def: Readonly<RuneshapeThre
 function createConfig (): Config {
   const base = {
     // 2 = 2026-11-18 章節自動分段預設開(舊檔遷移見 applyLoaded)
-    configVersion: 3,
+    configVersion: 4,
     game: 'poe1' as Game,
     realm: 'intl' as Realm,
     language: 'cmn-Hant' as Language,
@@ -375,6 +400,7 @@ function createConfig (): Config {
     leagueSeenBy: { poe1: {}, poe2: {} } as Record<Game, Partial<Record<Realm, string>>>,
     accountName: '',
     restoreClipboard: false,
+    poe2TradeWeb: 'pathofexile2' as Poe2TradeWeb,
     hotkey: 'D',
     hotkeyHold: 'Ctrl',
     hotkeyLocked: 'Ctrl + Alt + D',
@@ -395,6 +421,7 @@ function createConfig (): Config {
     runeshapeRegion: null as OcrRegion | null,
     runeshapeIntervalMs: DEFAULT_RUNESHAPE_INTERVAL_MS,
     runeshapeThresholds: { ...DEFAULT_RUNESHAPE_THRESHOLDS },
+    runeshapePriceUnit: RUNE_UNIT_AUTO,
     stashPricesEnabled: true,
     stashPricesIntervalMs: DEFAULT_RUNESHAPE_INTERVAL_MS,
     stashRegion: null as OcrRegion | null,
@@ -426,6 +453,7 @@ function createConfig (): Config {
     cheatSheetZoom: null as SettingsWindowRect | null,
     stashValueCard: null as OverlayPos | null,
     priceTrack: defaultPriceTrack(),
+    ratePairs: defaultRatePairs(),
     hotkeyPoedb: '',
     hotkeyWiki: '',
     hotkeyMapCheck: '',
@@ -434,11 +462,15 @@ function createConfig (): Config {
     hotkeyTimerReset: '',
     timerDisplay: 'active' as TimerDisplay,
     timerPos: null as OverlayPos | null,
+    timerScale: TIMER_SCALE_DEFAULT,
     hotkeyTimerPause: '',
     hotkeyTimerUndo: '',
     hotkeyTimerSkip: '',
     speedrun: speedrunPresets(systemUiLanguage() === 'en' ? 'en' : 'cmn-Hant'),
     clientLogPath: '',
+    campaignGuide: defaultGuideConfig(),
+    hotkeyGuidePrev: '',
+    hotkeyGuideNext: '',
     speedrunRows: 5,
     timerMode: 'speedrun' as TimerMode,
     timerCountdownSec: 300,
@@ -483,6 +515,7 @@ function serialize (): string {
   const { hotkey, hotkeyHold, hotkeyLocked, overlayKey, windowTitleBy, autoSwitchGame, overlayMode, overlayBackgroundClose } = config
   return JSON.stringify({
     configVersion, game, realm, language, uiLanguage, theme, accent, fsBase, bg: config.bg, leagueBy, leagueSeenBy: config.leagueSeenBy, accountName, restoreClipboard,
+    poe2TradeWeb: config.poe2TradeWeb,
     hotkey, hotkeyHold, hotkeyLocked, overlayKey, windowTitleBy, autoSwitchGame, overlayMode, overlayBackgroundClose,
     priceCheck,
     ocrLang: config.ocrLang,
@@ -494,6 +527,7 @@ function serialize (): string {
     runeshapeRegion: config.runeshapeRegion,
     runeshapeIntervalMs: config.runeshapeIntervalMs,
     runeshapeThresholds: config.runeshapeThresholds,
+    runeshapePriceUnit: config.runeshapePriceUnit,
     stashPricesEnabled: config.stashPricesEnabled,
     stashPricesIntervalMs: config.stashPricesIntervalMs,
     stashRegion: config.stashRegion,
@@ -525,6 +559,7 @@ function serialize (): string {
     cheatSheetZoom: config.cheatSheetZoom,
     stashValueCard: config.stashValueCard,
     priceTrack: config.priceTrack,
+    ratePairs: config.ratePairs,
     hotkeyPoedb: config.hotkeyPoedb,
     hotkeyWiki: config.hotkeyWiki,
     hotkeyMapCheck: config.hotkeyMapCheck,
@@ -533,11 +568,15 @@ function serialize (): string {
     hotkeyTimerReset: config.hotkeyTimerReset,
     timerDisplay: config.timerDisplay,
     timerPos: config.timerPos,
+    timerScale: config.timerScale,
     hotkeyTimerPause: config.hotkeyTimerPause,
     hotkeyTimerUndo: config.hotkeyTimerUndo,
     hotkeyTimerSkip: config.hotkeyTimerSkip,
     speedrun: config.speedrun,
     clientLogPath: config.clientLogPath,
+    campaignGuide: config.campaignGuide,
+    hotkeyGuidePrev: config.hotkeyGuidePrev,
+    hotkeyGuideNext: config.hotkeyGuideNext,
     speedrunRows: config.speedrunRows,
     timerMode: config.timerMode,
     timerCountdownSec: config.timerCountdownSec,
@@ -560,6 +599,7 @@ function applyLoaded (raw: string) {
     'hotkeyHold', 'hotkeyLocked', 'overlayKey', 'autoSwitchGame', 'overlayMode', 'overlayBackgroundClose'] as const) {
     if (loaded[key] !== undefined) (config as any)[key] = loaded[key]
   }
+  config.poe2TradeWeb = normPoe2TradeWeb(loaded.poe2TradeWeb) // 壞值 / 舊檔 → pathofexile2.com
   // 舊版設定 `hotkey: 'Ctrl+D'`(整組)→ APT 語意:主鍵 `D` + 按住 `Ctrl`
   if (loaded.hotkey?.includes('+') && loaded.hotkeyHold === undefined) {
     const keys = loaded.hotkey.split('+').map(k => k.trim()).filter(Boolean)
@@ -577,7 +617,7 @@ function applyLoaded (raw: string) {
   if (config.language !== 'cmn-Hant' && config.language !== 'en') config.language = fresh.language
   if (config.game !== 'poe1' && config.game !== 'poe2') config.game = fresh.game
   // 介面語言:舊設定檔沒有 → 跟客戶端語言(升級後畫面語言不變)
-  config.uiLanguage = loaded.uiLanguage === 'cmn-Hant' || loaded.uiLanguage === 'en'
+  config.uiLanguage = isUiLanguage(loaded.uiLanguage)
     ? loaded.uiLanguage
     : config.language
   config.theme = normTheme(loaded.theme)
@@ -602,6 +642,7 @@ function applyLoaded (raw: string) {
   config.priceCheck.listingLayout = normListingLayout(config.priceCheck.listingLayout) // 壞值逐欄回預設
   config.priceCheck.showMechanism = normShowMechanism(config.priceCheck.showMechanism) // 壞值回關
   config.priceCheck.onlineFilterMemory = normOnlineFilterMemory(config.priceCheck.onlineFilterMemory) // 壞值逐欄丟棄
+  config.priceCheck.listingCurrencyPair = normListingCurrencyPairs(config.priceCheck.listingCurrencyPair) // 壞值逐欄回全部
   // 視窗標題改成每遊戲一格;舊版單一 `windowTitle` 併入當時 game 那格(已有 windowTitleBy 的不動)
   const titles = { ...fresh.windowTitleBy }
   for (const g of ['poe1', 'poe2'] as const) {
@@ -632,6 +673,7 @@ function applyLoaded (raw: string) {
   config.runeshapeRegion = normOcrRegion(loaded.runeshapeRegion)
   config.runeshapeIntervalMs = clampRuneshapeInterval(loaded.runeshapeIntervalMs)
   config.runeshapeThresholds = normRuneshapeThresholds(loaded.runeshapeThresholds)
+  config.runeshapePriceUnit = normRuneUnit(loaded.runeshapePriceUnit)
   // PoE1 倉庫價格疊層(舊設定檔沒有 → 開、1000 ms、顯示名稱、預設門檻)
   config.stashPricesEnabled = loaded.stashPricesEnabled !== false
   config.stashPricesIntervalMs = clampRuneshapeInterval(loaded.stashPricesIntervalMs)
@@ -679,6 +721,7 @@ function applyLoaded (raw: string) {
   config.stashValueCard = normOverlayPos(loaded.stashValueCard)
   // 2026-11-30:物價追蹤(設定檔沒有 → 預設;純量欄位壞值逐欄回預設,釘選清單只確認是陣列)
   config.priceTrack = normPriceTrack(loaded.priceTrack)
+  config.ratePairs = normRatePairs(loaded.ratePairs)
   // 2026-11-09:poedb / 計時器(舊設定檔沒有 / 壞值 → 空熱鍵、active、null)
   config.hotkeyPoedb = typeof loaded.hotkeyPoedb === 'string' ? loaded.hotkeyPoedb : fresh.hotkeyPoedb
   config.hotkeyWiki = typeof loaded.hotkeyWiki === 'string' ? loaded.hotkeyWiki : fresh.hotkeyWiki
@@ -688,6 +731,7 @@ function applyLoaded (raw: string) {
   config.hotkeyTimerReset = typeof loaded.hotkeyTimerReset === 'string' ? loaded.hotkeyTimerReset : fresh.hotkeyTimerReset
   config.timerDisplay = TIMER_DISPLAYS.includes(loaded.timerDisplay as TimerDisplay) ? loaded.timerDisplay as TimerDisplay : fresh.timerDisplay
   config.timerPos = normOverlayPos(loaded.timerPos)
+  config.timerScale = clampInt(loaded.timerScale, TIMER_SCALE_MIN, TIMER_SCALE_MAX, TIMER_SCALE_DEFAULT)
   // 2026-11-10 speedrun(舊設定檔沒有 → 內建路線;壞值見 normRoute)
   config.hotkeyTimerPause = typeof loaded.hotkeyTimerPause === 'string' ? loaded.hotkeyTimerPause : fresh.hotkeyTimerPause
   config.hotkeyTimerUndo = typeof loaded.hotkeyTimerUndo === 'string' ? loaded.hotkeyTimerUndo : fresh.hotkeyTimerUndo
@@ -709,8 +753,16 @@ function applyLoaded (raw: string) {
   if (!(typeof loaded.configVersion === 'number' && loaded.configVersion >= 3)) {
     config.speedrun.poe1 = migratePoe1TownPreset(config.speedrun.poe1)
   }
-  config.configVersion = 3
+  // 2026-12-11 PoE2 1.0 拿掉三個間章:沒改過的舊 PoE2 內建路線換成六章斷點一次(段數變了,紀錄作廢);改過的不動
+  if (!(typeof loaded.configVersion === 'number' && loaded.configVersion >= 4)) {
+    config.speedrun.poe2 = migratePoe2InterludePreset(config.speedrun.poe2, routeLang)
+  }
+  config.configVersion = 4
   config.clientLogPath = typeof loaded.clientLogPath === 'string' ? loaded.clientLogPath : ''
+  // 2026-12-06 章節助手(舊設定檔沒有 → 預設關)
+  config.campaignGuide = normGuideConfig(loaded.campaignGuide)
+  config.hotkeyGuidePrev = typeof loaded.hotkeyGuidePrev === 'string' ? loaded.hotkeyGuidePrev : fresh.hotkeyGuidePrev
+  config.hotkeyGuideNext = typeof loaded.hotkeyGuideNext === 'string' ? loaded.hotkeyGuideNext : fresh.hotkeyGuideNext
   config.speedrunRows = typeof loaded.speedrunRows === 'number' && Number.isFinite(loaded.speedrunRows)
     ? Math.min(20, Math.max(1, Math.round(loaded.speedrunRows)))
     : fresh.speedrunRows
@@ -805,6 +857,9 @@ export function hostConfigOf (c: Config, regexHotkeys: readonly RegexBookmarkHot
     hotkeyTimerSkip: c.hotkeyTimerSkip,
     speedrunAutoLog: c.timerMode === 'speedrun' && (c.speedrun[c.game].autoStart || c.speedrun[c.game].autoSplit),
     clientLogPath: c.clientLogPath,
+    campaignGuide: c.campaignGuide.enabled,
+    hotkeyGuidePrev: c.hotkeyGuidePrev,
+    hotkeyGuideNext: c.hotkeyGuideNext,
     // 第 33 步:書籤個別熱鍵存在 regex_state.json(regex/store.ts 讀檔後寫入這個 ref);main 只註冊目前遊戲的
     regexBookmarkHotkeys: regexHotkeys.map(b => ({ ...b }))
   }

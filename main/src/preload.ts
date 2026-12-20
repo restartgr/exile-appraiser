@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { HostApi, HostFetchInit, HostConfigForMain, ItemTextEvent, FocusChangeEvent, TrackAreaOpts, WindowMode, GameId, UpdaterInfo, SettingsTabId, LegacySettingsTabId, ConfigChangedEvent, OcrRegionPickTarget, RevealScanEvent, RuneshapeScanEvent, RuneshapeUiState, StashCursorEvent, StashScanEvent, ScanMaskReport, LogEntry, OverlayContentState, RegexBookmarkRunEvent, RegexPasteRequest, RegexShareRequest, PerfRendererReport, PerfStateEvent, GameAreaEvent, TimerAction } from '@ipc/types'
+import type { HostApi, HostFetchInit, HostConfigForMain, ItemTextEvent, FocusChangeEvent, TrackAreaOpts, WindowMode, GameId, UpdaterInfo, SettingsTabId, LegacySettingsTabId, ConfigChangedEvent, OcrRegionPickTarget, RevealScanEvent, RuneshapeScanEvent, RuneshapeUiState, StashCursorEvent, StashScanEvent, ScanMaskReport, LogEntry, OverlayContentState, RegexBookmarkRunEvent, RegexPasteRequest, RegexShareRequest, PerfRendererReport, PerfStateEvent, GameAreaEvent, GameLevelEvent, GuideAction, TimerAction, FilterSyncView } from '@ipc/types'
 
 function subscribe<T> (channel: string, cb: (e: T) => void): () => void {
   const listener = (_: unknown, e: T) => cb(e)
@@ -19,6 +19,12 @@ const api: HostApi = {
   regexStateSave: (contents: string) => ipcRenderer.invoke('regex-state-save', contents),
   dustUiLoad: () => ipcRenderer.invoke('dust-ui-load'),
   dustUiSave: (contents: string) => ipcRenderer.invoke('dust-ui-save', contents),
+  bossProfitUiLoad: () => ipcRenderer.invoke('boss-profit-ui-load'),
+  bossProfitUiSave: (contents: string) => ipcRenderer.invoke('boss-profit-ui-save', contents),
+  atlasBuildsLoad: () => ipcRenderer.invoke('atlas-builds-load'),
+  atlasBuildsSave: (contents: string) => ipcRenderer.invoke('atlas-builds-save', contents),
+  atlasUiLoad: () => ipcRenderer.invoke('atlas-ui-load'),
+  atlasUiSave: (contents: string) => ipcRenderer.invoke('atlas-ui-save', contents),
   ninjaCacheLoad: (game: GameId, league: string) => ipcRenderer.invoke('ninja-cache-load', game, league),
   ninjaCacheSave: (game: GameId, league: string, contents: string) => ipcRenderer.invoke('ninja-cache-save', game, league, contents),
   updateHostConfig: (cfg: HostConfigForMain) => ipcRenderer.invoke('host-config', cfg),
@@ -51,6 +57,10 @@ const api: HostApi = {
   onConfigChanged: (cb: (e: ConfigChangedEvent) => void) => subscribe<ConfigChangedEvent>('config-changed', (e) => {
     if (e?.source !== 'electron') cb(e)
   }),
+  // 正則勾選 / 書籤同理:只轉交預覽分頁存的
+  onRegexStateChanged: (cb: (e: ConfigChangedEvent) => void) => subscribe<ConfigChangedEvent>('regex-state-changed', (e) => {
+    if (e?.source !== 'electron') cb(e)
+  }),
   openPreview: () => ipcRenderer.invoke('preview-open'),
   getPreviewUrl: () => ipcRenderer.invoke('preview-url'),
   listFonts: () => ipcRenderer.invoke('list-fonts'),
@@ -78,6 +88,8 @@ const api: HostApi = {
   onRegexQuickOpen: (cb: () => void) => subscribe('regex-quick-open', () => { cb() }),
   onTimerAction: (cb: (action: TimerAction) => void) => subscribe('timer-action', (a) => { cb(a as TimerAction) }),
   onGameArea: (cb: (e: GameAreaEvent) => void) => subscribe('game-area', cb),
+  onGameLevel: (cb: (e: GameLevelEvent) => void) => subscribe('game-level', cb),
+  onGuideAction: (cb: (action: GuideAction) => void) => subscribe('guide-action', (a) => { cb(a as GuideAction) }),
   clientLogStatus: () => ipcRenderer.invoke('client-log-status'),
   clientLogPick: () => ipcRenderer.invoke('client-log-pick'),
   onRegexBookmarkRun: (cb: (e: RegexBookmarkRunEvent) => void) => subscribe('regex-bookmark-run', cb),
@@ -101,6 +113,15 @@ const api: HostApi = {
   openConfigFolder: () => ipcRenderer.invoke('config-open-folder'),
   // 設定 › 啟動與更新 › 建立桌面捷徑(只有 Electron 視窗)
   createDesktopShortcut: () => ipcRenderer.invoke('desktop-shortcut-create'),
+  // 2026-12-15 過濾器同步(分支開發中;只有 Electron 視窗)
+  filterSyncGet: () => ipcRenderer.invoke('filter-sync-get'),
+  filterSyncPair: (code: string) => ipcRenderer.invoke('filter-sync-pair', code),
+  filterSyncCheck: () => ipcRenderer.invoke('filter-sync-check'),
+  filterSyncUnlink: () => ipcRenderer.invoke('filter-sync-unlink'),
+  filterSyncRestore: (id: string) => ipcRenderer.invoke('filter-sync-restore', id),
+  filterSyncResolve: (overwrite: boolean) => ipcRenderer.invoke('filter-sync-resolve', overwrite),
+  filterSyncPickFolder: (reset?: boolean) => ipcRenderer.invoke('filter-sync-pick-folder', reset === true),
+  onFilterSyncState: (cb: (v: FilterSyncView) => void) => subscribe('filter-sync-state', cb),
   // 第 29 步:設定 › 記錄 › 效能(只有 Electron 視窗)
   perfGet: () => ipcRenderer.invoke('perf-get'),
   perfSet: (on: boolean) => ipcRenderer.invoke('perf-set', on),
