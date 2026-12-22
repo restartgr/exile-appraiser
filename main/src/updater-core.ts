@@ -15,7 +15,7 @@
  */
 import type { NoDownloadReason, UpdaterInfo } from '@ipc/types'
 
-export const RELEASES_URL = 'https://github.com/Hsiung-Shao/exile-appraiser/releases'
+export const RELEASES_URL = 'https://github.com/restartgr/exile-appraiser/releases'
 
 export type SendUpdaterState = (info: UpdaterInfo) => void
 

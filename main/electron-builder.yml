@@ -4,7 +4,7 @@
 # 實際上傳一律手動 `gh release create`,見 docs/release-flow.md。
 publish:
   - provider: github
-    owner: Hsiung-Shao
+    owner: restartgr  # 自用版:更新來源改成自己的 fork,不會被原作者的新版自動蓋掉
     repo: exile-appraiser
 
 productName: "ExileAppraiser"
