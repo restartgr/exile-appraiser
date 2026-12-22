@@ -29,11 +29,16 @@ jobs:
           # 不簽章、不上傳
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
 
+      # 安裝版與免安裝版分成兩個下載
       - uses: actions/upload-artifact@v4
         with:
-          name: ExileAppraiser-windows-${{ github.sha }}
-          path: |
-            main/dist/*.exe
-            main/dist/latest.yml
+          name: ExileAppraiser-安裝版-${{ github.sha }}
+          path: main/dist/*-Setup-*.exe
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ExileAppraiser-免安裝版-${{ github.sha }}
+          path: main/dist/*-portable.exe
           if-no-files-found: error
           retention-days: 14
