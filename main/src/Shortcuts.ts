@@ -34,7 +34,7 @@ import type { GameId, HostConfigForMain, HotkeyRegistration, ItemTextEvent, Item
 import { DEFAULT_SHOW_MODS_KEY, type Poe2GameConfig } from './game-config'
 import { HostClipboard } from './HostClipboard'
 import { refocusAndResend } from './copy-refocus'
-import { buildShortcutActions, matchCopyHotkey, normalizeHotkey, ownShortcutHitBy, reservedShortcuts, sameShortcutActions, type ShortcutAction } from './shortcut-actions'
+import { buildShortcutActions, gamepadEntry, matchCopyHotkey, normalizeHotkey, ownShortcutHitBy, reservedShortcuts, sameShortcutActions, type ShortcutAction } from './shortcut-actions'
 import { uiohookGate, type UiohookGate } from './uiohook-gate'
 import { stashSearch, typeInChat, type TextBoxDeps } from './text-box'
 import type { OverlayWindow } from './windowing/OverlayWindow'
@@ -206,9 +206,21 @@ export class Shortcuts {
     console.log('[shortcuts] unregister(遊戲視窗不在前景)')
   }
 
-  private trigger (entry: ShortcutAction) {
+  /**
+   * 2026-12-21 手把熱鍵(gamepad.ts):與鍵盤熱鍵同一個動作;只在鍵盤熱鍵也會生效時(遊戲前景、已註冊)觸發。
+   * 鍵盤沒有按著任何鍵 → 不送「放開熱鍵按鍵」。
+   */
+  triggerGamepad (action: 'price' | 'priceLocked' | 'menu'): void {
+    if (!this.isRegistered) return
+    const entry = gamepadEntry(this.actions, action)
+    if (!entry) return
+    console.log(`[shortcuts] 手把觸發 ${action}`)
+    this.trigger(entry, true)
+  }
+
+  private trigger (entry: ShortcutAction, fromGamepad = false) {
     this.lastTriggerAt = Date.now()
-    console.log(`[shortcuts] 觸發 ${entry.shortcut} (${entry.action.type})`)
+    if (!fromGamepad) console.log(`[shortcuts] 觸發 ${entry.shortcut} (${entry.action.type})`)
     if (entry.action.type === 'ocr-reveal') {
       // WP-S:只截圖 + OCR,不動鍵盤(不放開修飾鍵、不送複製鍵)
       this.opts.onOcrReveal?.()
@@ -246,7 +258,9 @@ export class Shortcuts {
       return
     }
     const combo = entry.action.type === 'copy-item' ? this.copyCombo(entry) : ''
-    if (entry.keepModKeys || heldCopyMods(entry, combo).length) {
+    if (fromGamepad) {
+      // 手把:鍵盤上沒有要放開的鍵
+    } else if (entry.keepModKeys || heldCopyMods(entry, combo).length) {
       const nonModKey = entry.shortcut.split(' + ').filter(key => !isModKey(key))[0]
       uIOhook.keyToggle(UiohookKey[nonModKey as UiohookKeyT], 'up')
     } else {
@@ -265,7 +279,8 @@ export class Shortcuts {
     }
     if (action.type === 'toggle-overlay') {
       this.opts.areaTracker?.removeListeners()
-      this.opts.overlay?.toggleActiveState()
+      // 手把:只拿焦點、維持點擊穿透(OverlayWindow.assertOverlayActive 註解:否則 PoE2 會切回鍵盤介面)
+      this.opts.overlay?.toggleActiveState(fromGamepad ? { mouse: false } : undefined)
       return
     }
     if (action.type === 'paste-in-chat') {
@@ -284,7 +299,7 @@ export class Shortcuts {
 
     const pressPosition = screen.getCursorScreenPoint()
     this.opts.beforeItemCopy?.()
-    void this.copyAndReadItem(action.focusOverlay, entry, combo, pressPosition, action.target).catch((e: unknown) => { console.warn('[shortcuts] 查價熱鍵失敗', e) })
+    void this.copyAndReadItem(action.focusOverlay, entry, combo, pressPosition, action.target, fromGamepad).catch((e: unknown) => { console.warn('[shortcuts] 查價熱鍵失敗', e) })
   }
 
   /** 沒讀到物品 → 切換一次焦點後重送複製鍵(copy-refocus.ts)。回傳是否重送過 */
@@ -313,7 +328,7 @@ export class Shortcuts {
    * 查價熱鍵:先 arm(讀剪貼簿 before 並清空)**完成**,才送複製鍵,最後輪詢物品文字。
    * Electron 44 起清空是非同步,若先送鍵再清空,晚到的清空會蓋掉遊戲剛複製的物品文字。
    */
-  private async copyAndReadItem (focusOverlay: boolean, entry: ShortcutAction, combo: string, pressPosition: { x: number, y: number }, target?: ItemTextTarget): Promise<void> {
+  private async copyAndReadItem (focusOverlay: boolean, entry: ShortcutAction, combo: string, pressPosition: { x: number, y: number }, target?: ItemTextTarget, fromGamepad = false): Promise<void> {
     const armStart = Date.now()
     try {
       await this.clipboard.armItemRead()
@@ -335,7 +350,9 @@ export class Shortcuts {
 
     const poll = this.clipboard.pollItemText()
     this.refreshGameConfig() // 給下一次查價用:遊戲一直在前景時也能跟上改鍵
-    const refocus = this.refocusOnMiss(poll, combo, heldMods, entry)
+    // 手把觸發不切換焦點重送(2026-12-21 使用者回報:沒開背包時查價會跳回鍵盤介面 —— 游標下沒有物品 → 走到焦點切換,
+    // activateOverlay 取消點擊穿透讓 PoE2 切回鍵盤介面;聊天輸入框的游標問題只有鍵盤會遇到)
+    const refocus = fromGamepad ? Promise.resolve(false) : this.refocusOnMiss(poll, combo, heldMods, entry)
     let clipboard: string
     try {
       clipboard = await poll
@@ -354,7 +371,7 @@ export class Shortcuts {
     this.opts.onItem(target ? { clipboard, position: pressPosition, focusOverlay, target } : { clipboard, position: pressPosition, focusOverlay })
     const { overlay } = this.opts
     if (focusOverlay && overlay?.wasUsedRecently) {
-      overlay.assertOverlayActive()
+      overlay.assertOverlayActive(fromGamepad ? { mouse: false } : undefined)
     }
   }
 }

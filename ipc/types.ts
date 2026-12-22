@@ -174,7 +174,12 @@ export interface HostConfigForMain {
   /** 2026-12-06 章節助手上一區 / 下一區熱鍵(預設空;只在 overlay + PoE1 + 章節助手開著時註冊,不送任何按鍵) */
   hotkeyGuidePrev?: string
   hotkeyGuideNext?: string
+  /** 2026-12-21 手把熱鍵(main/src/gamepad.ts):`"LB + RB + A"`;空 / 省略 = 不綁。只在 overlay 模式有作用 */
+  gamepad?: { price?: string, priceLocked?: string, menu?: string }
 }
+
+/** 2026-12-21 手把錄製(main → renderer `gamepad-record`):`live` = 目前按著的組合,`done` = 錄好(或逾時 / 取消,live 空),`unavailable` = 讀不到手把 */
+export interface GamepadRecordEvent { live: string, done: boolean, unavailable?: boolean, /** 用 Sony 手把(DS4 / DualSense)錄的 → 設定頁改顯示 PS 名稱 */ sony?: boolean }
 
 /** 2026-11-10 speedrun 計時器熱鍵(main → renderer `timer-action`) */
 /** `away` / `back` 不是熱鍵:main 在 overlay 視窗失焦且焦點不在遊戲時送 away、焦點回到 overlay 時送 back(切窗暫停,2026-11-20) */
@@ -382,6 +387,8 @@ export interface ScanMaskReport {
    * → main 清掉該來源掃描的「相同 rows 不重送」簽章與差分基準,下一個 tick 重新 OCR 並照送。只在資料載好 / 世代改變時送一次。
    */
   resend?: boolean
+  /** 符文:`seq` 那次的列裡對不到名稱的原文(去掉「未發現」、重名)→ main 畫面沒變也換倍率重讀這幾列 */
+  unread?: string[]
 }
 
 /** WP-R2:renderer 回報的 UI 狀態(任一為 true → 暫停掃描)。 */
@@ -738,6 +745,11 @@ export interface HostApi {
   getLog?: (sinceSeq?: number) => Promise<LogSnapshot>
   /** 第 28 步:記錄分頁開 / 關時通知 main 要不要送 `log-lines`(IPC `log-subscribe`);預覽端 no-op。 */
   logSubscribe?: (on: boolean) => void
+  /** 2026-12-21 手把熱鍵:錄製開始 / 取消(IPC `gamepad-record`,`preview: false`);結果經 `onGamepadRecord` */
+  gamepadRecord?: (on: boolean) => void
+  onGamepadRecord?: (cb: (e: GamepadRecordEvent) => void) => () => void
+  /** 2026-12-21 介面操控:overlay 可互動時的手把狀態(按鍵 + 搖桿方向遮罩,main/src/gamepad.ts);預覽收不到 */
+  onGamepadNav?: (cb: (mask: number) => void) => () => void
   /** 第 28 步:記錄即時追加(~200 ms 一批;只在 `logSubscribe(true)` 之後才會收到)。預覽端永遠收不到(不在 PREVIEW_EVENTS)。 */
   onLogLines?: (cb: (entries: LogEntry[]) => void) => () => void
   /** 第 28 步:開啟記錄資料夾(userData/logs)。瀏覽器預覽 shim 沒有這個方法(`preview: false`)。 */
