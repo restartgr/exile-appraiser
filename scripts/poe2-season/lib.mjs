@@ -4,7 +4,7 @@
 // 規則只依實機樣本(GitHub issue 的剪貼簿)與資料本身的佐證;matcher 只加不刪,判不準的不改。
 // 另有與 PoE1 共用的 planGeneric(2026-11-25),本機有兩個 PoE2 GGPK 版本時才生效。
 
-import { cmpKey, planFillIds } from '../poe1-season/lib.mjs'
+import { cmpKey, planFillIds, toMatcherText } from '../poe1-season/lib.mjs'
 
 /**
  * PoE2 資料檔的序列化格式 = Python `json.dumps(obj, ensure_ascii=False)`(ee2-patched 的產生器):
@@ -21,7 +21,7 @@ export function pyDumps (v) {
 /**
  * 規則 P1:數字移到前面。PoE2 的「全部X技能等級」實機已是「+3全部法術技能等級」(GitHub issue #24 #25:法術、冰冷法術),
  * 資料是「全部法術技能等級#」→ 同一族(句型「全部…技能等級#」)補「#全部…技能等級」。
- * 本機 PoE2 GGPK 只有 0.5.5e(還是舊寫法),其餘同族是推論同樣改了;新句標 superseded(篩選列與正則頁不變,舊寫法照常解析)。
+ * 補的時候本機 PoE2 GGPK 只有 0.5.5e(還是舊寫法),新句先標 superseded;1.0 的 GGPK 與實機都是數字在前,由規則 P35 對調成現行寫法。
  * 「命定: 全部…技能等級#」沒有樣本、前綴放哪看不出來,不動。
  * @returns {{ adds: any[] }}
  */
@@ -40,7 +40,7 @@ export function planLeadingNumber ({ zhStats }) {
 }
 
 /**
- * 同一條詞綴的另一種繁中寫法,逐條列出依據。`current: true` = 新句是現行寫法、`old` 那句標 superseded。
+ * 同一條詞綴的另一種繁中寫法,逐條列出依據。`current: true` = 新句是現行寫法、`old` 那句標 superseded;`negate: true` = 「減少」寫法,數值取負。
  * - 賦予技能: 舉盾(GitHub issue #3 史瓦林):同一技能帶等級的寫法資料裡已是「賦予技能: 等級 # 舉盾」,不帶等級的還是舊譯名「展開護盾」
  */
 export const EXTRA_ZH_MATCHERS = [
@@ -52,7 +52,13 @@ export const EXTRA_ZH_MATCHERS = [
   // 1.0.0.5 碑牌:遊戲印的寫法在 GGPK 描述檔(含 tablet_stat_descriptions)都找不到(資料是「增加#%地圖內的怪物群大小」等)
   { ref: '#% increased Pack Size in Map', zh: '增加 #% 地圖內的怪物群大小', evidence: 'GitHub issue #151 實機剪貼簿(探險碑牌,數字兩側有空白)' },
   { ref: 'Map contains #% increased number of Runic Monster Markers', zh: '增加 #% 地圖中含有的符文怪物印記的數量', evidence: 'GitHub issue #151 實機剪貼簿(探險碑牌)' },
-  { ref: 'Map has # additional random Modifier', zh: '地圖有#個額外隨機詞綴', evidence: 'GitHub issue #158 實機剪貼簿(輻照碑牌;資料是「地圖有#個額外詞綴」「…額外變動詞綴」)' }
+  { ref: 'Map has # additional random Modifier', zh: '地圖有#個額外隨機詞綴', evidence: 'GitHub issue #158 實機剪貼簿(輻照碑牌;資料是「地圖有#個額外詞綴」「…額外變動詞綴」)' },
+  // 2026-12-23:以下三條在 1.0.0.5.3 客戶端的 GGPK 描述檔與台服交易站都沒有這種寫法,只有實機剪貼簿;「減少 / 增加」的另一句是推論
+  { ref: '#% increased Quantity of Waystones found in Map', zh: '增加 #% 地圖中找到的換界石數量', evidence: 'GitHub issue #178 實機剪貼簿(探險碑牌,數字兩側有空白)' },
+  { ref: '#% reduced Magnitude of Ignite on you', zh: '減少#%你身上的點燃幅度', negate: true, evidence: 'GitHub issue #180 實機剪貼簿(銅鬚;資料是「減少#%你身上的點燃效果」)' },
+  { ref: '#% reduced Magnitude of Ignite on you', zh: '增加#%你身上的點燃幅度', evidence: '由 #180 同一條詞綴推論' },
+  { ref: '#% increased Damage with Hits against Rare and Unique Enemies', zh: '擊中對稀有和傳奇敵人增加#%傷害', evidence: 'GitHub issue #182 實機剪貼簿(普洛斯彼羅之幣;資料是「擊中對稀有和傳奇增加#%傷害」)' },
+  { ref: '#% increased Damage with Hits against Rare and Unique Enemies', zh: '擊中對稀有和傳奇敵人減少#%傷害', negate: true, evidence: '由 #182 同一條詞綴推論' }
 ]
 
 /** 規則 P2:`EXTRA_ZH_MATCHERS` → 繁中多一個 matcher @returns {{ adds: any[] }} */
@@ -61,9 +67,10 @@ export function planExtraZh ({ zhStats }) {
   for (const x of EXTRA_ZH_MATCHERS) {
     const have = zhStats.filter(s => s.ref === x.ref)
     if (!have.length || have.every(s => s.matchers.some(m => m.string === x.zh))) continue
+    const matcher = { string: x.zh, ...(x.negate ? { negate: true } : {}) }
     adds.push(x.current
-      ? { lang: 'cmn-Hant', ref: x.ref, matcher: { string: x.zh }, supersedes: x.old }
-      : { lang: 'cmn-Hant', ref: x.ref, matcher: { string: x.zh, superseded: true } })
+      ? { lang: 'cmn-Hant', ref: x.ref, matcher, supersedes: x.old }
+      : { lang: 'cmn-Hant', ref: x.ref, matcher: { ...matcher, superseded: true } })
   }
   return { adds }
 }
@@ -132,6 +139,11 @@ export function planAllocates ({ enStats, tradeStats, passives, zhStats = [], pa
   const rejects = []
   /** @type {Set<string>} */
   const seen = new Set()
+  // 圖 id 已改名的舊句不算「被用掉」(1.0.1.1:Prospero's Pact 從 27417 換到 9609,27417 改叫 Explosives Expert)
+  const taken = (/** @type {any[] | undefined} */ matchers, /** @type {string} */ string, /** @type {'en' | 'zh'} */ lang) => matchers?.some(x => {
+    const now = passiveIds[x.value]?.[lang]?.trim()
+    return x.string === string && (!now || string === (lang === 'en' ? `Allocates ${now}` : `配置${now}`))
+  })
   for (const e of tradeStats) {
     const bar = e.id.indexOf('|')
     const m = /^Allocates (.+)$/.exec(e.text)
@@ -148,10 +160,10 @@ export function planAllocates ({ enStats, tradeStats, passives, zhStats = [], pa
     if (!zh) { rejects.push(`${m[1]}(${value}):GGPK ${zh === null ? '同名有兩種繁中' : '找不到'}`); continue }
     const matcher = (/** @type {string} */ string) => ({ string, value, ...(anoints[value] ? { oils: anoints[value] } : {}) })
     // 同名天賦:英文同一句已指到另一個圖 id(分不出來,不加),只補繁中;繁中也有了就不動
-    if (!stat.matchers.some((/** @type {any} */ x) => x.string === `Allocates ${m[1]}`)) adds.push({ lang: 'en', ref: stat.ref, matcher: matcher(`Allocates ${m[1]}`) })
+    if (!taken(stat.matchers, `Allocates ${m[1]}`, 'en')) adds.push({ lang: 'en', ref: stat.ref, matcher: matcher(`Allocates ${m[1]}`) })
     else if (zhStats.find(s => s.ref === stat.ref)?.matchers.some((/** @type {any} */ x) => x.value === value)) continue
     // 繁中同一句已是別的選項(遊戲本身同名):加不進去,不列
-    if (!zhStats.find(s => s.ref === stat.ref)?.matchers.some((/** @type {any} */ x) => x.string === `配置${zh}`)) adds.push({ lang: 'cmn-Hant', ref: stat.ref, matcher: matcher(`配置${zh}`) })
+    if (!taken(zhStats.find(s => s.ref === stat.ref)?.matchers, `配置${zh}`, 'zh')) adds.push({ lang: 'cmn-Hant', ref: stat.ref, matcher: matcher(`配置${zh}`) })
   }
   return { adds, rejects }
 }
@@ -159,7 +171,8 @@ export function planAllocates ({ enStats, tradeStats, passives, zhStats = [], pa
 /**
  * 規則 P8 的另一半(2026-12-13,使用者回報):資料已有的天賦選項跟著 GGPK 新版改名。1.0 有 56 個圖 id 換了名字
  * (6229「乘勝追擊」→「細劍」,而「乘勝追擊」現在是 45013),只看「value 有沒有」會留著舊名 → 新名未解析、舊名查成別的天賦。
- * - 名字不同 → 新名放在舊名前面(配方照抄),舊名標 superseded;舊名現在是別的選項的名字 → 直接拿掉。
+ * - 名字不同 → 新名放在舊名前面(配方照抄),舊名標 superseded;舊名現在是別的選項的名字(資料已有,或 `tradeValues` / `anoints`
+ *   列了、這一輪才要補)→ 直接拿掉,已經標 superseded 的也拿掉(否則那一句會查成別的天賦)。
  * - 新名已經是別的選項的現行名(遊戲本身同名)→ 不加第二個。
  * - 缺塗油配方的補上。
  * - 沒有配方、交易站也沒列(`tradeValues`)的舊選項與還有效的選項同名 → 拿掉(63579「氣勢」舊圖 id,現在是 44765)。
@@ -177,6 +190,13 @@ export function applyAllocates (fileText, lang, { passiveIds = {}, anoints = {},
     const name = passiveIds[value]?.[lang === 'en' ? 'en' : 'zh']?.trim()
     return name ? (lang === 'en' ? `Allocates ${name}` : `配置${name}`) : null
   }
+  /** @type {Map<string, Set<number>>} 現在叫這個名字的圖 id(交易站或塗油配方列了的) */
+  const listed = new Map()
+  for (const v of new Set([...tradeValues, ...Object.keys(anoints).map(Number)])) {
+    const n = nameOf(v)
+    if (n) (listed.get(n) ?? listed.set(n, new Set()).get(n))?.add(v)
+  }
+  const movedAway = (/** @type {any} */ m) => { const now = nameOf(m.value); return Boolean(now && now !== m.string && listed.has(m.string) && !listed.get(m.string)?.has(m.value)) }
   const text = fileText.split(eol).map(line => {
     if (!line.includes('"ref": "Allocates #"')) return line
     const stat = JSON.parse(line)
@@ -190,10 +210,11 @@ export function applyAllocates (fileText, lang, { passiveIds = {}, anoints = {},
     const kept = new Set(current.filter(m => nameOf(m.value) === m.string).map(m => m.string))
     stat.matchers = stat.matchers.flatMap((/** @type {any} */ m) => {
       if (m.value != null && !m.oils && anoints[m.value]) { m = { ...m, oils: anoints[m.value] }; oils++ }
-      const want = m.superseded ? null : nameOf(m.value)
+      if (m.superseded) return movedAway(m) ? [] : [m]
+      const want = nameOf(m.value)
       if (!want || want === m.string) return [m]
       renamed.push(`${m.value}:${m.string} → ${want}`)
-      const old = owners.has(m.string) && owners.get(m.string) !== m.value ? [] : [{ ...m, superseded: true }]
+      const old = (owners.has(m.string) && owners.get(m.string) !== m.value) || movedAway(m) ? [] : [{ ...m, superseded: true }]
       if (kept.has(want)) return old
       kept.add(want)
       return [{ ...m, string: want }, ...old]
@@ -1046,6 +1067,130 @@ export function grantedSkills (rows) {
 export const grantedSkillsText = skills => `{"schema":1,"skills":[\n${skills.map(s => JSON.stringify(s)).join(',\n')}\n]}\n`
 
 /**
+ * 規則 P30(2026-12-24,GitHub issue #184):元素轉換符文(阿德爾的熱情 / 吐息 / 聖怒 / 背叛)嵌入後,物品上印的不是符文效果那句,
+ * 而是 clientstrings2 的「由阿德爾的熱情所鍛造」→ 掛到同一個 stat(資料列 id `dummy_display_stat_rune_<元素>_convert`),標 superseded。
+ * @param {{ enStats: any[], zhStats: any[], overrides?: Record<string, { en: string, zh: string | null }> }} o
+ */
+export function planRuneOverrides ({ enStats, zhStats, overrides = {} }) {
+  const adds = []; const rejects = []
+  for (const [element, text] of Object.entries(overrides)) {
+    const id = `dummy_display_stat_rune_${element}_convert`
+    for (const [lang, stats, string] of /** @type {const} */ ([['en', enStats, text.en], ['cmn-Hant', zhStats, text.zh]])) {
+      const own = stats.filter(s => s.id === id)
+      if (!string || own.length !== 1) { rejects.push(`${lang} ${id}:${string ? `資料有 ${own.length} 列` : '沒有譯文'}`); continue }
+      if (!own[0].matchers.some((/** @type {any} */ m) => m.string === string)) adds.push({ lang, ref: own[0].ref, matcher: { string, superseded: true } })
+    }
+  }
+  return { adds, rejects }
+}
+
+/** 武術武器 / 護甲的物品種類(與 items.ndjson 既有符文的清單、順序相同) */
+const MARTIAL = ['Bow', 'Claw', 'Crossbow', 'Dagger', 'Flail', 'One Hand Axe', 'One Hand Mace', 'One Hand Sword', 'Spear', 'Talisman', 'Two Hand Axe', 'Two Hand Mace', 'Two Hand Sword', 'Warstaff']
+const ARMOUR = ['Helmet', 'Body Armour', 'Boots', 'Gloves', 'Buckler', 'Focus', 'Shield']
+/** GGPK 物品種類 → 解析器的種類。圓盾只跟著小圓盾的部位(Buckler or Targe)不列:解析器分不出圓盾與其他盾,列了會套到塔盾上 */
+const augmentCategories = (/** @type {{ group: number | 'All', classes: string[] }} */ { group, classes }) => {
+  if (group === 'All') return [...MARTIAL, 'Staff', 'Wand', ...ARMOUR, 'Sceptre', 'Trap']
+  const own = classes.filter(c => c !== 'Targe' || classes.includes('TowerShield')).map(c => /Shield$|^Targe$/.test(c) ? 'Shield' : c === 'TrapTool' ? 'Trap' : c)
+  return [...new Set([...(group === 0 ? MARTIAL : group === 5 ? ARMOUR : []), ...own])]
+}
+
+/**
+ * 規則 P37(2026-12-24):符文 / 靈魂核心 / 魔偶的效果整張由 GGPK 重建(兩語;取代同一天的 P32 武術武器、P33 繁中缺漏)。
+ * ee2-patched 帶來的停在 1.0 以前:數值(低階沙漠符文放法杖 6% → 12%)、效果、部位、句子、單位(每分鐘 24% 當成每秒)都有舊的,
+ * 選單顯示錯、插槽裡的符文認不出來、空插槽套用符文查成錯的數值。
+ * 句子對到交易站有 rune id 的那一列詞綴;存法照舊:`string` 用帶 # 的正向寫法、數值帶正負,同一個部位的效果共用一份 `values`
+ * (依效果順序接起來,沒有 # 的句子佔一格)。對不到的效果不收、列在 rejects;整顆都對不到就沒有 `augment`。
+ * @param {Record<'en' | 'cmn-Hant', string>} texts 兩語 items.ndjson
+ * @param {{ augments: any[], stats: Record<'en' | 'cmn-Hant', any[]> }} o dump_items.py `augments`、兩語詞綴
+ */
+export function applyAugments (texts, { augments, stats }) {
+  const runeIds = (/** @type {any} */ s) => s.trade?.ids?.rune ?? []
+  const holes = (/** @type {string} */ s) => s.split('#').length - 1
+  const bare = (/** @type {string} */ s) => s.replaceAll('+#', '#') // 少數詞綴的寫法留著「+#」
+  /** @type {Map<string, any[]>} */ const enRows = new Map()
+  for (const s of stats.en) if (runeIds(s).length) for (const string of new Set(s.matchers.map((/** @type {any} */ m) => bare(m.string)))) enRows.set(string, [...(enRows.get(string) ?? []), s])
+  /** @type {Map<string, any[]>} */ const zhRows = new Map()
+  for (const s of stats['cmn-Hant']) for (const id of runeIds(s)) zhRows.set(id, [...(zhRows.get(id) ?? []), s])
+  /** 遊戲印的句子 → 帶 # 的正向寫法 + 帶正負的數值 */
+  const canonical = (/** @type {any} */ row, /** @type {string} */ text, /** @type {number[]} */ values) => {
+    const own = row.matchers.find((/** @type {any} */ m) => bare(m.string) === text)
+    if (!own) return null
+    const plain = row.matchers.find((/** @type {any} */ m) => !m.negate && !m.superseded && m.value === undefined && holes(m.string) === 1)
+    if (own.negate && values.length === 1 && plain) return { string: plain.string, values: [-values[0]] }
+    if (!holes(text)) return own.value !== undefined && plain ? { string: plain.string, values: [own.value] } : { string: own.string, values: [own.value ?? 1] }
+    return { string: own.string, values }
+  }
+  /** @type {Map<string, Record<'en' | 'cmn-Hant', any[]>>} */ const built = new Map(); const rejects = []
+  for (const a of augments) {
+    const out = built.get(a.name) ?? { en: [], 'cmn-Hant': [] }
+    built.set(a.name, out)
+    const found = []
+    for (const e of a.effects) {
+      const rows = enRows.get(e.en) ?? []
+      const en = rows.length === 1 && canonical(rows[0], e.en, e.enValues)
+      const zhRow = en && (zhRows.get(runeIds(rows[0])[0]) ?? [])
+      const zh = en && zhRow.length === 1 && canonical(zhRow[0], e.zh ?? '', e.zhValues)
+      if (en && zh) found.push({ en, 'cmn-Hant': zh, tradeId: runeIds(rows[0]) })
+      else rejects.push(`${a.name}:${e.en}${en ? ` / ${e.zh}` : ''}`)
+    }
+    const categories = augmentCategories(a)
+    for (const lang of /** @type {const} */ (['en', 'cmn-Hant'])) {
+      const values = found.flatMap(f => f[lang].values)
+      out[lang].push(...found.map(f => ({ categories, string: f[lang].string, values, tradeId: f.tradeId })))
+    }
+  }
+  let changed = 0
+  const text = /** @type {typeof texts} */ (Object.fromEntries(Object.entries(texts).map(([lang, file]) => [lang, file.split('\n').map(line => {
+    const item = line.trim() && JSON.parse(line)
+    const effects = item && item.craftable?.category === 'SoulCore' && built.get(item.refName)
+    if (!effects) return line
+    const { augment: old, ...rest } = item
+    const socketBound = Boolean(old?.[0]?.socketBound)
+    const augment = effects[/** @type {'en' | 'cmn-Hant'} */ (lang)].map((/** @type {any} */ e) => ({ ...e, socketBound }))
+    if (pyDumps(augment) === pyDumps(old ?? [])) return line
+    changed++
+    return pyDumps(augment.length ? { ...item, augment } : rest) + (line.endsWith('\r') ? '\r' : '')
+  }).join('\n')])))
+  return { text, changed, rejects }
+}
+
+/**
+ * 規則 P34(2026-12-24,GitHub issue #184 同類掃描):英文資料有、繁中整列沒有的詞綴(阿茲里靈魂核心「汙染的結果總會是改變」),
+ * 台服交易站有同一個 id 的譯文、GGPK 新版也有逐字相同的句子(= 客戶端真的印這句;沒有佐證寧可留缺口)→ 補列。id 已掛在別的繁中列(遊戲改句後兩語 ref 不同)、譯文已是別列的寫法、# 個數不同的不補。
+ * @param {string} zhText 繁中 stats.ndjson @param {{ enStats: any[], twStats: Array<{ id: string, text: string }>, ggpkZh?: Set<string> }} o
+ */
+export function applyMissingZhStats (zhText, { enStats, twStats, ggpkZh = new Set() }) {
+  const eol = zhText.includes('\r\n') ? '\r\n' : '\n'
+  const zh = zhText.split(eol).filter(Boolean).map(l => JSON.parse(l))
+  const refs = new Set(zh.map(s => s.ref)); const ids = new Set(zh.flatMap(s => Object.values(s.trade?.ids ?? {}).flat()))
+  const taken = new Set(zh.flatMap(s => s.matchers.map((/** @type {any} */ m) => m.string)))
+  const tw = new Map(twStats.map(e => [e.id, e.text.replace(/\+#/g, '#').trim()]))
+  const count = (/** @type {string} */ s) => s.split('#').length
+  const added = []
+  for (const s of enStats) {
+    const own = /** @type {string[]} */ (Object.values(s.trade?.ids ?? {}).flat())
+    if (refs.has(s.ref) || !own.length || own.some(id => ids.has(id))) continue
+    const string = own.map(id => tw.get(id)).find(t => t && ggpkZh.has(t) && /[\u4e00-\u9fff]/.test(t))
+    if (!string || taken.has(string) || count(string) !== count(s.ref)) continue
+    added.push(pyDumps({ ...s, matchers: [{ string }] }))
+  }
+  return { text: added.length ? [zhText.trimEnd(), ...added, ''].join(eol) : zhText, added: added.length }
+}
+
+/**
+ * 規則 P31(2026-12-24,GitHub issue #193–#195 #197 破門者):交易站要有人掛才會列出新傳奇,規則 P7 在那之前補不了,整件變「無法解析」。
+ * GGPK 傳奇名稱表裡、物品資料還沒有的名字 → `data/poe2/unique-names.json`,解析器(Parser.ts `unlistedUnique`)配上物品文字的底材就認得。
+ * 名稱表含 PoE1 遺留的名字(不會出現在 PoE2 物品上,留著無害);`[DNT` 等開發用的不收。
+ * @param {Array<[string, string | null]>} names dump_items.py `uniqueNames` @param {Set<string>} have 物品資料已有的傳奇英文名
+ */
+export function uniqueNamesText (names, have) {
+  const ok = (/** @type {string | null} */ s) => !!s && !/\[DNT|\[UNUSED|^WIP$|[{}]/.test(s)
+  const byEn = new Map(names.filter(([en]) => ok(en) && !have.has(en.trim())).map(([en, zh]) => [en.trim(), ok(zh) ? String(zh).trim() : '']))
+  const rows = [...byEn].sort((a, b) => a[0] < b[0] ? -1 : 1).map(([en, zh]) => JSON.stringify(zh && zh !== en ? { en, zh } : { en }))
+  return `{"schema":1,"names":[\n${rows.join(',\n')}\n]}\n`
+}
+
+/**
  * 規則 P25:stats.ndjson 既有的「賦予技能: 等級 # X」列,繁中還沒有 GGPK 現行譯名 → 補上、原句標 superseded。
  * (P10 新增列時寶石列還沒譯名就先放英文,之後沒有規則回頭換:影蔽防護)
  * @param {{ zhStats: any[], skills: ReturnType<typeof grantedSkills> }} o
@@ -1077,12 +1222,15 @@ export function applyRandomKeystones (fileText, lang, { intl, passives = {} }) {
     if (stat.ref !== RANDOM_KEYSTONE.ref) return line
     const before = JSON.stringify(stat.matchers)
     for (const { value, en } of options.sort((a, b) => a.value - b.value)) {
-      const zh = lang === 'en' ? null : passives[en]?.trim()
+      // 天賦表沒譯名、資料已有中文寫法(詞綴描述檔有譯名,特拉特斯叛軍之技)→ 用它,不改回英文
+      const known = stat.matchers.filter((/** @type {any} */ m) => m.value === value && /\p{Script=Han}/u.test(m.string))
+      const zh = lang === 'en' ? null : passives[en]?.trim() || (known.find((/** @type {any} */ m) => !m.superseded) ?? known[0])?.string
       const name = zh || en
       const advanced = zh ? `${zh}(...)` : `${en}(Ancestral Bond-Zealot's Oath)`
       if (stat.matchers.some((/** @type {any} */ m) => m.value === value && m.string === name && !m.superseded)) continue
+      const same = stat.matchers.find((/** @type {any} */ m) => m.value === value && m.string === name)
       for (const m of stat.matchers) if (m.value === value && !m.superseded) m.superseded = true
-      stat.matchers.push({ string: name, advanced, value })
+      if (same) { delete same.superseded; same.advanced = advanced } else stat.matchers.push({ string: name, advanced, value })
       added++
     }
     return JSON.stringify(stat.matchers) === before ? line : pyDumps(stat)
@@ -1516,6 +1664,80 @@ export function planRadiusForms ({ enStats, zhStats }) {
   return adds
 }
 
+/** 組合句的前綴:GGPK 只有後面那句(命定、範圍內天賦) */
+const COMPOSED = /^(命定:|Bonded:|範圍內(核心|小型)天賦也會賦予|(Notable|Small) Passive Skills in Radius also grant)\s*/
+const bareText = (/** @type {string} */ t) => toMatcherText(t).replace(/[\s+]/g, '')
+/**
+ * 規則 P35(2026-12-24,GitHub issue #198 審查):`superseded` 標反了的校正。早期規則沒有新版 GGPK 可比,把新寫法補在後面並標 superseded
+ * (「#全部法術技能等級」:1.0 實機與 GGPK 都是數字在前),現行句反而是舊的 → 正則物品詞綴數值頁拿舊句當模板、浮窗顯示舊句。
+ * 同一個方向 / 數值的寫法裡,沒標的在 GGPK 新版都找不到,而標了的其中一句在 GGPK、且等於交易站同一個 id 的文字 → 對調。
+ * `ggpkTexts` 只給物品描述檔的句子與「賦予技能: 等級 # <技能現行名>」(技能名在 activeskills,不在描述檔)(永恆珠寶名稱後的「（首位-末位）」只在進階複製的檔出現)。順序不動,找不到佐證的不改。
+ * @param {string} fileText
+ * @param {{ ggpkTexts: string[], trade: Array<{ id: string, text: string }> }} o
+ * @returns {{ text: string, changed: string[] }}
+ */
+export function applyCurrentMarks (fileText, { ggpkTexts, trade }) {
+  const known = new Set(ggpkTexts.map(bareText))
+  const inGame = (/** @type {string} */ t) => known.has(bareText(t)) || known.has(bareText(t.replace(COMPOSED, '')))
+  const tradeText = new Map(trade.map(e => [e.id, bareText(e.text)]))
+  const eol = fileText.includes('\r\n') ? '\r\n' : '\n'
+  /** @type {string[]} */ const changed = []
+  const text = fileText.split(eol).map(line => {
+    if (!line.includes('"superseded"')) return line
+    const stat = JSON.parse(line)
+    /** @type {Map<string, any[]>} */ const groups = new Map()
+    for (const m of stat.matchers) {
+      const key = `${Boolean(m.negate)}|${m.value ?? ''}`
+      ;(groups.get(key) ?? groups.set(key, []).get(key))?.push(m)
+    }
+    let hit = false
+    for (const list of groups.values()) {
+      const current = list.filter(m => !m.superseded)
+      if (!current.length || current.length === list.length || current.some(m => inGame(m.string))) continue
+      const suffix = stat.trade?.option ? `|${list[0].value}` : ''
+      const official = new Set(Object.values(stat.trade?.ids ?? {}).flat().map(id => tradeText.get(id + suffix)))
+      if (current.some(m => official.has(bareText(m.string)))) continue
+      const next = list.find(m => m.superseded && official.has(bareText(m.string)) && inGame(m.string))
+      if (!next) continue
+      for (const m of current) m.superseded = true
+      delete next.superseded
+      changed.push(`${stat.ref} => ${next.string}`)
+      hit = true
+    }
+    return hit ? pyDumps(stat) : line
+  }).join(eol)
+  return { text, changed }
+}
+
+/**
+ * 規則 P36(同上):繁中現行句把數字寫死、卻沒標 `value`(「戰吼賦能額外1次攻擊」對「…額外#次攻擊」)→ 解析不到數值、
+ * 別的數值也會顯示成這句。英文同一列同方向的固定值寫法只有一個 value 時照它補。
+ * @param {string} zhText @param {any[]} enStats @returns {{ text: string, changed: string[] }}
+ */
+export function applyFixedValues (zhText, enStats) {
+  const byRef = new Map(enStats.map(s => [s.ref, s]))
+  const eol = zhText.includes('\r\n') ? '\r\n' : '\n'
+  /** @type {string[]} */ const changed = []
+  const text = zhText.split(eol).map(line => {
+    if (!line.trim()) return line
+    const stat = JSON.parse(line)
+    if (stat.trade?.option) return line
+    let hit = false
+    for (const m of stat.matchers ?? []) {
+      if (m.superseded || m.value !== undefined || m.string.includes('#')) continue
+      const same = (/** @type {any} */ x) => Boolean(x.negate) === Boolean(m.negate)
+      if (!stat.matchers.some((/** @type {any} */ x) => same(x) && !x.superseded && x.value === undefined && x.string.includes('#'))) continue
+      const values = new Set((byRef.get(stat.ref)?.matchers ?? []).filter((/** @type {any} */ x) => same(x) && !x.string.includes('#') && x.value !== undefined).map((/** @type {any} */ x) => x.value))
+      if (values.size !== 1) continue
+      m.value = [...values][0]
+      changed.push(`${stat.ref} => ${m.string}(${m.value})`)
+      hit = true
+    }
+    return hit ? pyDumps(stat) : line
+  }).join(eol)
+  return { text, changed }
+}
+
 /**
  * 規則 P24(2026-12-18):「減少 / 更少 / reduced / less」寫法漏了負號(專案最初從 EE2 帶來的資料:
  * 「減少#%地圖內的怪物群大小」「#% reduced Effectiveness of Monsters in your Maps」沒有 negate,數值讀成正的)。
@@ -1620,4 +1842,43 @@ export function applyInverted (enText, zhText, site) {
     return { text: changed ? out : text, changed }
   }
   return { en: run(enText), 'cmn-Hant': run(zhText) }
+}
+
+/** 怪物詞綴編號的詞綴(獵首附魔,GGPK handler `headhunter_indexable_monster_mod_name`):交易站文字只有「#」 */
+const MONSTER_MOD_REF = /^When stealing #, instead /
+
+/**
+ * 規則 P29(2026-12-23,GitHub issue #179 獵首):獵首附魔「When stealing #, instead …」五條,交易站的 # 是怪物詞綴編號(1–73),
+ * 物品上印的是名稱(「偷取迷霧之體時…」)→ 以現行的帶 # 句型代入 GGPK 怪物詞綴名,每個名稱一個寫法、`value` = 編號。
+ * - `better` 改 0(不能比大小):查詢送 min = max = 編號(實測 2026-12-23:id 51 筆、52–52 1 筆、≥ 74 0 筆)。
+ * - 同一個語言裡名稱對到兩個編號(迷霧之體 52 / 69 等)→ 不帶 `value`,只送 id。
+ * 帶 # 的原句保留(交易站全句覆蓋測試、篩選列文字)。只加不刪。
+ * @param {string} fileText @param {string} lang
+ * @param {{ monsterMods?: Array<{ value: number, en: string, zh: string | null }> }} o
+ */
+export function applyMonsterMods (fileText, lang, { monsterMods = [] }) {
+  /** @type {Map<string, number[]>} */ const byName = new Map()
+  for (const k of monsterMods) {
+    const name = (lang === 'en' ? k.en : k.zh)?.trim()
+    if (name) byName.set(name, [...(byName.get(name) ?? []), k.value])
+  }
+  const eol = fileText.includes('\r\n') ? '\r\n' : '\n'
+  let added = 0
+  const text = fileText.split(eol).map(line => {
+    if (!byName.size || !line.includes('"When stealing #')) return line
+    const stat = JSON.parse(line)
+    if (!MONSTER_MOD_REF.test(stat.ref)) return line
+    const template = stat.matchers.find((/** @type {any} */ m) => !m.superseded && m.value == null && m.string.includes('#'))
+    if (!template) return line
+    const before = JSON.stringify(stat)
+    stat.better = 0
+    for (const [name, values] of byName) {
+      const string = template.string.replace('#', () => name)
+      if (stat.matchers.some((/** @type {any} */ m) => m.string === string)) continue
+      stat.matchers.push(values.length === 1 ? { string, value: values[0] } : { string })
+      added++
+    }
+    return JSON.stringify(stat) === before ? line : pyDumps(stat)
+  }).join(eol)
+  return { text, added }
 }

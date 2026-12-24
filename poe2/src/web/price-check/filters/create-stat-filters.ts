@@ -136,10 +136,10 @@ export function createExactStatFilters(
     // skip these
     if (
       // Should select only fractured explicit
-      (ctx.item.isFractured && filter.tag === FilterTag.Explicit) ||
-      // Dont show implicit for tablets
-      (item.category === ItemCategory.Tablet &&
-        filter.tag === FilterTag.Implicit)
+      // exile-appraiser: 2026-12-23 上游另略過碑牌的固定詞綴;使用者要求預設勾選(1.0 神廟碑牌不在「# uses remaining」對照裡,
+      // 固定詞綴自己一列;交易站上它的數值 = 剩餘次數,實測與 pseudo 等效)
+      ctx.item.isFractured &&
+      filter.tag === FilterTag.Explicit
     ) {
       continue;
     }
@@ -465,6 +465,12 @@ export function calculatedStatToFilter(
     filter.text = sources[0].stat.translation.string;
     filter.negatedFlag = true;
   }
+  // exile-appraiser: 2026-12-23 名稱寫死的寫法沒有對應編號(獵首「偷取迷霧之體時…」同名兩個編號,GitHub issue #179):
+  // translateStatWithRoll 會挑到帶 # 的那句 → 照物品上的寫法顯示
+  if (!roll && !filter.option && filter.text.includes("#") && sources.length > 0 &&
+    !sources[0].stat.translation.string.includes("#")) {
+    filter.text = sources[0].stat.translation.string;
+  }
 
   if (type === ModifierType.Implicit) {
     if (sources.some((s) => s.modifier.info.generation === "eldritch")) {
@@ -563,7 +569,8 @@ export function calculatedStatToFilter(
     const dp =
       calc.stat.dp ||
       calc.sources.some(
-        (s) => s.stat.stat.ref === calc.stat.ref && s.stat.roll!.dp,
+        // exile-appraiser: 不是每個來源都有數值(同 parser/modifiers.ts translateStatWithRoll)
+        (s) => s.stat.stat.ref === calc.stat.ref && s.stat.roll?.dp,
       );
 
     const filterBounds = {

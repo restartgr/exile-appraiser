@@ -7,6 +7,8 @@ import {
   BaseType,
   ITEM_BY_TRANSLATED,
   TRADE_ITEM_BY_REF,
+  UNLISTED_UNIQUES,
+  AUGMENT_DATA_BY_AUGMENT,
   AUGMENT_DATA_BY_TRADE_ID,
   CATALYST_TYPES,
   CATALYST_TO_TAG,
@@ -43,7 +45,11 @@ import {
 import { calcPropPercentile, QUALITY_STATS } from "./calc-q20";
 // exile-appraiser: AppConfig().language → hostOptions().language(見 ./host-options.ts)
 import { hostOptions } from "./host-options";
-import { buildEditorItems, getSavedAugments } from "./augment-builder";
+import {
+  augmentEffectValues,
+  buildEditorItems,
+  getSavedAugments,
+} from "./augment-builder";
 import { useAugment } from "@/web/price-check/item-editor/augment";
 // exile-appraiser(WP-R):一般複製的褻瀆詞綴推定 Tier(見 @/desecration、docs/desecration-tiers.md)
 import { inferDesecratedTiers } from "@/desecration";
@@ -353,6 +359,29 @@ function normalizeName(item: ParserState) {
   }
 }
 
+/**
+ * exile-appraiser(賽季規則 P31,GitHub issue #193–#195 #197):新傳奇要有人掛,交易站才會列出、物品資料才有這一列;
+ * 在那之前用 GGPK 的傳奇名稱表 + 物品文字的底材組出來(底材同名的有幾個就組幾筆,由 pickCorrectVariant 挑)。
+ */
+function unlistedUnique(item: ParserState): BaseType[] | undefined {
+  if (item.rarity !== ItemRarity.Unique || item.isUnidentified || !item.baseType) return;
+  const refName = UNLISTED_UNIQUES.get(item.name);
+  if (!refName) return;
+  let bases = ITEM_BY_TRANSLATED("ITEM", item.baseType);
+  if (!bases?.length) bases = ITEM_BY_REF("ITEM", item.baseType);
+  return bases?.map(({ refName: base, tags, w, h, disc }) => ({
+    name: item.name,
+    refName,
+    namespace: "UNIQUE",
+    unique: { base },
+    icon: "%NOT_FOUND%",
+    tags,
+    w,
+    h,
+    ...(disc && { disc }),
+  }));
+}
+
 function findInDatabase(item: ParserState) {
   performance.mark("findInDatabase");
   let info: BaseType[] | undefined;
@@ -390,6 +419,8 @@ function findInDatabase(item: ParserState) {
       info = ITEM_BY_TRANSLATED("ITEM", item.baseType ?? item.name);
     }
   }
+  // exile-appraiser(規則 P31)
+  if (!info?.length) info = unlistedUnique(item);
   if (!info?.length) {
     // First attempt to find item in trade items data
     info = TRADE_ITEM_BY_REF({
@@ -418,9 +449,24 @@ function findInDatabase(item: ParserState) {
         // which would leave item.info undefined and crash the parser.
         const baseRefs = new Set(baseInfo.map((base) => base.refName));
         const byBase = info.filter((info) => baseRefs.has(info.unique!.base));
-        if (byBase.length) {
-          info = byBase;
-        }
+        // exile-appraiser(2026-12-24,同 PoE1 issue #93):傳奇認得、這個底材版本交易站還沒列出(符鍛 / 符煉)→ 底材照物品身上的,
+        // 不沿用第一筆(會靜默查成普通版的價格)
+        // 繁中同名的兩件傳奇(死亡之聲:手套 / 法器)→ 先挑種類相同的那件
+        const categoryOf = (base: string) =>
+          ITEM_BY_REF("ITEM", base)?.[0].craftable?.category;
+        const known =
+          info.find(
+            (i) =>
+              categoryOf(i.unique!.base) === baseInfo[0].craftable?.category,
+          ) ?? info[0];
+        info = byBase.length
+          ? byBase
+          : baseInfo.map(({ refName: base, tags, disc }) => ({
+              ...known,
+              unique: { ...known.unique!, base },
+              tags,
+              disc,
+            }));
       }
     }
   }
@@ -1436,10 +1482,6 @@ function applyAugmentSockets(item: ParsedItem) {
   performance.mark("applyAugmentSockets");
   // If we have any augment sockets
   if (item.augmentSockets) {
-    // Count current mods that are of type Augment
-    const augmentMods = item.newMods.filter(
-      (mod) => mod.info.type === ModifierType.Augment,
-    );
     const augmentStats = item.statsByType
       .filter((calc) => calc.type === ModifierType.Augment)
       .filter((calc) => !calc.stat.ref.startsWith("Bonded"));
@@ -1449,7 +1491,12 @@ function applyAugmentSockets(item: ParsedItem) {
       .toSorted((a, b) => b.length - a.length);
     const augs: BaseType[][] = [];
     for (let i = 0; i < statCombinations.length; ) {
-      const foundAugs = determineAugments(augmentMods[0], statCombinations[i]);
+      const foundAugs = determineAugments(
+        statCombinations[i],
+        item.category,
+        Math.max(item.augmentSockets.current, item.augmentSockets.normal) -
+          augs.flat().length,
+      );
       if (foundAugs.length) {
         augs.push(foundAugs);
         for (const combStat of statCombinations[i]) {
@@ -1499,6 +1546,9 @@ function applyAugmentSockets(item: ParsedItem) {
 
   if (
     item.augmentSockets &&
+    // exile-appraiser: 物品本來就有符文詞綴(只是認不出是哪顆,例如「增加#%鑲嵌的物品效果」放大過)→ 不是空插槽,
+    // 套用會把真正的詞綴換掉。看 newMods:整行未解析的符文詞綴不在 statsByType
+    !item.newMods.some((mod) => mod.info.type === ModifierType.Augment) &&
     (item.augmentSockets.empty === item.augmentSockets.normal ||
       (item.augmentSockets.empty === item.augmentSockets.current &&
         item.augmentSockets.current > item.augmentSockets.normal)) &&
@@ -2244,129 +2294,119 @@ export function isArmourOrWeaponOrCaster(
   }
 }
 
-function modifiedBfs(
-  remaining: number,
-  combo: number[],
-  available: number[],
-): number[] | null {
-  if (remaining === 0) return [...combo];
-  if (combo.length >= 7 || available.length > 8) return [];
-
-  let best: number[] | null = null;
-  for (const augValue of available) {
-    if (augValue > remaining) {
-      // overflow
-      continue;
-    }
-    combo.push(augValue);
-    const result = modifiedBfs(remaining - augValue, combo, available);
-    combo.pop();
-    if (result) {
-      if (!best || result.length < best.length) {
-        best = result;
-      } else if (result.length === best.length) {
-        const resultMax = Math.max(
-          ...result.map((v) => result.filter((x) => x === v).length),
-        );
-        const bestMax = Math.max(
-          ...best.map((v) => best!.filter((x) => x === v).length),
-        );
-        if (resultMax > bestMax) {
-          best = result;
-        } else if (resultMax === bestMax) {
-          const resultSet = new Set(result);
-          const bestSet = new Set(best);
-          if (resultSet.size < bestSet.size) {
-            // use one with more duplicates
-            best = result;
-          }
-        }
-      }
-    }
-  }
-  return best?.toSorted((a, b) => b - a) ?? null;
-}
-
+/**
+ * exile-appraiser: 2026-12-24 取代上游的 determineAugments + modifiedBfs(逐條湊數、混進別的部位的數值、沒看插槽數)。
+ * 遊戲把每顆符文的同一條效果加總成一行 → 在 `sockets` 顆以內,找效果加總剛好等於這幾條詞綴的組合。
+ * 好幾種都可以時照上游的偏好:顆數少 → 同一顆多 → 種類少 → 數值大的先。找不到回空陣列。
+ */
 function determineAugments(
-  mod: ParsedModifier,
   statCalcs: StatCalculated[],
+  category: ItemCategory | undefined,
+  sockets: number,
 ): BaseType[] {
-  if (mod.info.type !== ModifierType.Augment) return [];
-  const augmentAppliedValue = statCalcs
-    .map((s) => s.sources[0].contributes?.value)
-    .filter((v) => v !== undefined);
+  if (!category) return [];
+  /** 還差多少;沒有數值的詞綴(「渡鴉所觸」)只看有沒有 */
+  const wanted = new Map<string, number>();
+  const noValue = new Set<string>();
+  for (const calc of statCalcs) {
+    // 交易站拿掉 id 的符文詞綴(1.0 刪掉的羈絆詞綴等)沒有 rune id
+    const id = calc.stat.trade.ids[ModifierType.Augment]?.[0];
+    if (!id) return [];
+    const rolls = calc.sources.flatMap((s) => s.contributes?.value ?? []);
+    if (!rolls.length) noValue.add(id);
+    wanted.set(id, rolls.length ? rolls.reduce((x, y) => x + y) : 1);
+    // 「附加#至#」的數值是平均,另外對下限(27至45 不是 32至40)
+    const from = calc.sources.flatMap((s) => s.stat?.augmentFrom ?? []);
+    if (from.length) wanted.set(`${id}|from`, from.reduce((x, y) => x + y));
+  }
 
-  // const augmentTradeId = statCalcs[0].stat.trade.ids[ModifierType.Augment][0];
-  // const possibleAugments = AUGMENT_DATA_BY_TRADE_ID[augmentTradeId];
-
-  // exile-appraiser: 交易站拿掉 id 的符文詞綴(1.0 刪掉的羈絆詞綴等)沒有 rune id,略過而不是整件物品解析失敗
-  const allTradeIds = statCalcs
-    .map((c) => c.stat.trade.ids[ModifierType.Augment]?.[0])
-    .filter((id): id is string => id !== undefined);
-  const allPossibleAugments = allTradeIds
-    .map((id) => AUGMENT_DATA_BY_TRADE_ID[id])
-    .filter((v) => v !== undefined);
-
-  const augmentRefSets = allPossibleAugments.map(
-    (augGroup) => new Set(augGroup.map((a) => a.refName)),
+  const refNames = new Set(
+    [...wanted.keys()]
+      .flatMap((id) => AUGMENT_DATA_BY_TRADE_ID[id] ?? [])
+      .map((aug) => aug.refName),
+  );
+  const candidates = [...refNames]
+    .map((refName) => {
+      const lines = AUGMENT_DATA_BY_AUGMENT[refName]!.filter((e) =>
+        e.categories.includes(category),
+      );
+      const values = augmentEffectValues(
+        lines.map((e) => ({ string: e.baseStat, values: e.values })),
+      );
+      const effects = new Map<string, number>();
+      const add = (id: string, value: number) =>
+        effects.set(id, (effects.get(id) ?? 0) + value);
+      lines.forEach((e, i) => {
+        add(e.id, avg(values[i]));
+        if (wanted.has(`${e.id}|from`)) add(`${e.id}|from`, values[i][0]);
+      });
+      return { refName, effects };
+    })
+    .filter(({ effects }) => [...effects.keys()].every((id) => wanted.has(id)));
+  type Candidate = (typeof candidates)[number];
+  const byStat = new Map(
+    [...wanted.keys()].map((id) => [
+      id,
+      candidates
+        .filter((c) => c.effects.has(id))
+        .toSorted(
+          (a, b) => Math.abs(b.effects.get(id)!) - Math.abs(a.effects.get(id)!),
+        ),
+    ]),
   );
 
-  const morePossibleAugments = augmentRefSets.reduce((acc, set) => {
-    return set.intersection(acc);
-  }, augmentRefSets[0]);
-
-  // intersect all possible augments
-  const possibleAugments = allPossibleAugments
-    .map((augGroup) =>
-      augGroup.filter((aug) => morePossibleAugments.has(aug.refName)),
-    )
-    .find((f) => f.length);
-
-  if (!possibleAugments) return [];
-
-  // something like "Raven-Touched"
-  if (!augmentAppliedValue || !augmentAppliedValue.length) {
-    const singleAugment = possibleAugments[0];
-    return [ITEM_BY_REF("ITEM", singleAugment.refName)![0]];
-  }
-
-  if (augmentAppliedValue.length > 1) {
-    const likelyAugment = possibleAugments.find(
-      (aug) =>
-        new Set(aug.values).intersection(new Set(augmentAppliedValue)).size ===
-        augmentAppliedValue.length,
-    );
-    if (!likelyAugment) return [];
-    return [ITEM_BY_REF("ITEM", likelyAugment.refName)![0]];
-  }
-
-  // // Calculate how many of this augment are in the item
-  const availableAugmentValues = possibleAugments
-    .map((augment) => {
-      if (augment.values.length === 1) return augment.values[0];
-
-      // stats like "# to # added Lightning Damage"
-      if ((augment.baseStat.match(/#/g) || []).length > 1) {
-        const sum = augment.values.reduce((a, b) => a + b, 0);
-        return sum / augment.values.length || 0;
-      }
-
-      // everything else
-      return augment.values[0];
-    })
-    .toSorted((a, b) => b - a);
-
-  // BFS to find all combinations with minimum count
-  const likelyValues =
-    modifiedBfs(augmentAppliedValue[0], [], availableAugmentValues) ?? [];
-
-  return likelyValues.map((v) => {
-    const augment = possibleAugments.find(
-      (aug) =>
-        aug.values.some((augVal) => augVal === v) || avg(aug.values) === v,
-    )!;
-    return ITEM_BY_REF("ITEM", augment.refName)![0];
+  /** 一顆最多能讓那條詞綴差多少(兩個方向),剩下的格數補不滿或已經超過就不往下找 */
+  const reach = [...byStat].map(([id, list]) => {
+    const values = list.map((c) => c.effects.get(id)!);
+    return { id, min: Math.min(0, ...values), max: Math.max(0, ...values) };
   });
+
+  let best: Candidate[] = [];
+  const isBetter = (picked: Candidate[]) => {
+    const rank = (list: Candidate[]) => [
+      list.length,
+      -Math.max(...list.map((c) => list.filter((x) => x === c).length)),
+      new Set(list).size,
+    ];
+    const [mine, other] = [rank(picked), rank(best)];
+    const at = mine.findIndex((v, i) => v !== other[i]);
+    return at !== -1 && mine[at] < other[at];
+  };
+  const search = (
+    left: Map<string, number>,
+    picked: Candidate[],
+    lastStat?: string,
+    from = 0,
+  ) => {
+    const stat = [...left].find(([, v]) => v !== 0)?.[0];
+    if (stat === undefined) {
+      if (!best.length || isBetter(picked)) best = picked;
+      return;
+    }
+    const slots = (best.length || sockets) - picked.length;
+    if (
+      slots <= 0 ||
+      reach.some(({ id, min, max }) => {
+        const need = left.get(id)!;
+        return need > max * slots + 1e-3 || need < min * slots - 1e-3;
+      })
+    )
+      return;
+    const options = byStat.get(stat)!;
+    // 同一條詞綴只往後挑,不重複試排列
+    for (let i = stat === lastStat ? from : 0; i < options.length; i++) {
+      const next = new Map(left);
+      for (const [id, value] of options[i].effects) {
+        next.set(
+          id,
+          noValue.has(id) ? 0 : Number((next.get(id)! - value).toFixed(4)),
+        );
+      }
+      search(next, [...picked, options[i]], stat, i);
+    }
+  };
+  search(wanted, []);
+  return best.map((c) => ITEM_BY_REF("ITEM", c.refName)![0]);
 }
 
 export function replaceHashWithValues(template: string, values: number[]) {
@@ -2398,7 +2438,6 @@ export const __testExports = {
   parseUnidentified,
   parseTrials,
   determineAugments,
-  modifiedBfs,
   parseAugmentSockets,
   applyAugmentSockets,
 };

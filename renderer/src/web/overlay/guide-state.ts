@@ -1,8 +1,9 @@
 /**
  * 章節助手狀態(2026-12-06):路線資料(`./data/<遊戲>/campaign/guide.json`;PoE2 2026-12-06 起)+ 進度(兩代各存一份)。
- * - Client.txt 進入區域(`game-area`)→ `guideArea`:在路線附近找同區域的塊,找到就存進度;找不到 = 不在路線上(畫面標出來,不動進度)。
- * - 升級訊息(`game-level`)→ `guideLevel`:括號裡的職業 / 昇華名 → 基礎職業(`clsAuto` 開著才改)。
- * - 熱鍵 / 小卡按鈕 → `guideAction('prev' | 'next')`。
+ * - Client.txt 進入區域(guide-todo.ts)→ `guideArea`:在路線附近找同區域的塊,找到就存進度;找不到 = 不在路線上(畫面標出來,不動進度)。
+ * - 認出目前角色(guide-todo.ts)→ `guideCharacter`:括號裡的職業 / 昇華名 → 基礎職業(`clsAuto` 開著才改)。
+ * - 熱鍵 / 小卡按鈕 → `guideAction('prev' | 'next' | 'toggle')`(toggle = 小卡縮成一行 / 展開)。
+ * - 待辦自動打勾在 `guide-todo.ts`。
  * - 進入起點(PoE1「絕望岩灘」`1_1_1`、PoE2 資料的 `startArea`)= 新角色 → 進度回第 1 步、自動判斷的職業清掉(等第一次升級再判斷)。
  * - PoE2:同名區域的劇情前後版本經 `areaAlias` 併成一個;城鎮(`towns`)不在路線附近時不標「不在路線上」;寶石計畫(在哪拿)不用(任務獎勵資料只有 PoE1)。
  *   2026-12-11 起 PoE2 也有流派計畫(`poe2Plans` / `poe2ActivePlan`,寶石資料取自 PoB2 + GGPK)。
@@ -18,7 +19,7 @@ import {
 } from '../../../../core/src/campaign/guide'
 import type { CampaignGuideConfig } from './guide-config'
 import { allPlanGems, currentStage, nextStage, type LevelingPlan } from '../../../../core/src/campaign/plan'
-import type { CampaignMaps } from '../../../../core/src/campaign/map'
+import { poe2Maps, type CampaignMaps, type Poe2MapData } from '../../../../core/src/campaign/map'
 
 export const guideData = shallowRef<GuideData | null>(null)
 type GuideGame = 'poe1' | 'poe2'
@@ -57,7 +58,8 @@ export function localizeGuide (g: GuideData, dict: HansDict): GuideData {
     return out
   }
   const out: Record<string, unknown> = {}
-  for (const [k, v] of Object.entries(g)) out[k] = k === 'gems' || k === 'gemLabels' ? v : walk(v)
+  // `lines` = 比對 Client.txt 用的台詞原文,不能換字
+  for (const [k, v] of Object.entries(g)) out[k] = k === 'gems' || k === 'gemLabels' || k === 'lines' ? v : walk(v)
   return out as unknown as GuideData
 }
 
@@ -103,27 +105,33 @@ export function loadGuideData (): Promise<GuideData | null> {
   return p
 }
 
-/** 章節地圖(2026-12-09;只有 PoE1:data/poe1/campaign/maps/pins.json + actN.webp) */
-export const campaignMaps = shallowRef<CampaignMaps | null>(null)
-let mapsLoading: Promise<CampaignMaps | null> | null = null
-export function loadCampaignMaps (): Promise<CampaignMaps | null> {
-  if (campaignMaps.value) return Promise.resolve(campaignMaps.value)
-  if (mapsLoading) return mapsLoading
-  mapsLoading = (async () => {
+/** 章節地圖:PoE1(2026-12-09)= 世界面板底圖 + 節點;PoE2(2026-12-23)= 遊戲世界地圖 + 節點。各自 data/<遊戲>/campaign/maps/pins.json */
+const rawMaps = { poe1: shallowRef<CampaignMaps | null>(null), poe2: shallowRef<Poe2MapData | null>(null) }
+/** 目前路線那個遊戲的地圖(PoE2 的名稱 / 頭目取自路線資料 → 換介面語言會跟著換) */
+export const campaignMaps = computed<CampaignMaps | null>(() => {
+  const g = guideData.value
+  if (dataGame(g) !== 'poe2') return rawMaps.poe1.value
+  return g && rawMaps.poe2.value ? poe2Maps(rawMaps.poe2.value, g) : null
+})
+const mapsLoading: Record<GuideGame, Promise<boolean> | null> = { poe1: null, poe2: null }
+/** 載入目前遊戲的地圖;成功(或已載入)= true */
+export function loadCampaignMaps (): Promise<boolean> {
+  const game: GuideGame = AppConfig().game === 'poe2' ? 'poe2' : 'poe1'
+  if (rawMaps[game].value) return Promise.resolve(true)
+  return mapsLoading[game] ??= (async () => {
     try {
-      const res = await fetch('./data/poe1/campaign/maps/pins.json')
+      const res = await fetch(`./data/${game}/campaign/maps/pins.json`)
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
-      campaignMaps.value = await res.json() as CampaignMaps
-      return campaignMaps.value
+      rawMaps[game].value = await res.json()
+      return true
     } catch (e) {
       console.error('[guide] 章節地圖載入失敗', e)
-      return null
-    } finally { mapsLoading = null }
+      return false
+    } finally { mapsLoading[game] = null }
   })()
-  return mapsLoading
 }
 export function mapImageUrl (img: string): string {
-  return `./data/poe1/campaign/maps/${img}`
+  return `./data/${dataGame(guideData.value) === 'poe2' ? 'poe2' : 'poe1'}/campaign/maps/${img}`
 }
 
 /** 目前遊戲的進度(PoE1 `step`、PoE2 `poe2Step`) */
@@ -224,23 +232,14 @@ function setPointer (i: number): void {
   setGuideProgress({ act: s.act, i: s.i })
 }
 
-export function guideArea (raw: string): void {
+/** 進入區域;`ptr` = 目前角色走到的步驟(guide-todo.ts 算好的,小卡跟著它) */
+export function guideArea (raw: string, ptr?: number | null): void {
   if (!guideActive()) return
   const g = guideData.value
   const steps = guideSteps.value
   if (!g || !steps.length) return
   const area = routeArea(g, raw)
-  if (area === (g.startArea ?? NEW_CHARACTER_AREA)) {
-    const c = AppConfig().campaignGuide
-    guideOffRoute.value = null
-    if (guidePointer.value !== 0 || guideProgress() != null) console.log(`[guide] 進入起點 ${area} = 新角色,從第 1 步開始`)
-    setGuideProgress(null)
-    c.charLevel = 1
-    c.planSeen = null
-    if (c.clsAuto) { c.cls = null; c.charName = null }
-    return
-  }
-  const at = locate(steps, guidePointer.value, area)
+  const at = ptr === undefined ? locate(steps, guidePointer.value, area) : ptr != null && steps[ptr]?.step.area === area ? ptr : null
   if (at == null && g.towns?.includes(area)) {
     // 回城鎮(PoE2 路線不列回城鎮的步驟):不動進度、也不標「不在路線上」
     guideOffRoute.value = null
@@ -252,8 +251,22 @@ export function guideArea (raw: string): void {
     return
   }
   guideOffRoute.value = null
-  if (at !== guidePointer.value) console.log(`[guide] 進入 ${area} → 第 ${steps[at].act} 章第 ${steps[at].i} 步`)
+  if (at !== guidePointer.value || guideProgress() == null) console.log(`[guide] 進入 ${area} → 第 ${steps[at].act} 章第 ${steps[at].i} 步`)
   setPointer(at)
+}
+
+/** 目前角色的進度、等級、職業 → 小卡;`changed` = 換成另一個角色(換技能提示重來) */
+export function guideCharacter (e: { name: string | null, cls: string | null, level: number | null, step: StepRef | null }, changed: boolean): void {
+  const c = AppConfig().campaignGuide
+  guideOffRoute.value = null
+  setGuideProgress(e.step)
+  c.charLevel = e.level
+  if (changed) {
+    c.planSeen = null
+    if (c.clsAuto) c.cls = null
+  }
+  c.charName = e.name
+  if (e.name != null && e.cls != null && e.level != null) guideLevel({ name: e.name, cls: e.cls, level: e.level })
 }
 
 export function guideLevel (e: { name: string, cls: string, level: number }): void {
@@ -270,12 +283,21 @@ export function guideLevel (e: { name: string, cls: string, level: number }): vo
   }
 }
 
-export function guideAction (a: 'prev' | 'next'): void {
+/** 玩家自己跳進度(熱鍵 / 選單)的次數 → guide-todo.ts 對齊自動打勾的位置 */
+export const guideUserMoves = shallowRef(0)
+
+export function guideAction (a: 'prev' | 'next' | 'toggle'): void {
   if (!guideActive()) return
+  if (a === 'toggle') {
+    const c = AppConfig().campaignGuide
+    c.collapsed = !c.collapsed
+    return
+  }
   const steps = guideSteps.value
   if (!steps.length) return
   guideOffRoute.value = null
   setPointer(a === 'next' ? nextBlock(steps, guidePointer.value) : prevBlock(steps, guidePointer.value))
+  guideUserMoves.value++
 }
 
 /** 跳到某一章的開頭(小卡章節選單) */
@@ -285,6 +307,7 @@ export function guideJumpAct (act: number): void {
   if (i === -1) return
   guideOffRoute.value = null
   setPointer(i)
+  guideUserMoves.value++
 }
 
 /** 跳到路線上第 i 步所在的區域塊(設定頁「跳到」選單) */
@@ -293,6 +316,7 @@ export function guideJumpStep (i: number): void {
   if (!steps[i]) return
   guideOffRoute.value = null
   setPointer(blockStart(steps, i))
+  guideUserMoves.value++
 }
 
 // (放在檔尾:watch 一建立就會讀 guidePointer 等上面定義的 computed)

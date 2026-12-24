@@ -14,7 +14,7 @@ import fsSync from 'node:fs'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { format } from 'node:util'
-import type { ClientLogStatus, ConfigChangedEvent, GameId, HostConfigForMain, HostFetchInit, HotkeyRegistration, ItemTextEvent, PerfState, RegexPasteResult, RuneshapeUiState, SettingsTabId, TrackAreaOpts, WindowMode } from '@ipc/types'
+import type { ClientLogStatus, ConfigChangedEvent, GameId, GuideLogReplay, GuideLogRequest, HostConfigForMain, HostFetchInit, HotkeyRegistration, ItemTextEvent, PerfState, RegexPasteResult, RuneshapeUiState, SettingsTabId, TrackAreaOpts, WindowMode } from '@ipc/types'
 import { abortHostFetch, abortKeyOf, hostFetch, installCookiePatch } from './http'
 import { Shortcuts, normalizeHotkey } from './Shortcuts'
 import { Poe2GameConfig, poe2ConfigPaths } from './game-config'
@@ -28,6 +28,9 @@ import { WidgetAreaTracker } from './windowing/WidgetAreaTracker'
 import { OverlayIdleHider, sanitizeOverlayContent } from './windowing/overlay-idle'
 import { hardwareAccelerationFromConfig, isConfigContents, shouldDisableHardwareAcceleration } from './hw-accel'
 import { AppUpdater } from './AppUpdater'
+import { STARTUP_INSTALL_NOTICE_MS, withRelaunchedFlag } from './startup-update'
+import { stalePortableDirs } from './portable-temp'
+import { repairShortcuts } from './shortcut-repair'
 import { trayStrings, type TrayLang } from './tray-strings'
 import { Broadcaster, previewHandlers, registerIpc, type HandlerCtx, type HandlerTable } from './host-handlers'
 import { startPreviewServer, type PreviewServer } from './preview-server'
@@ -49,6 +52,7 @@ import {
   HoverPausedCountdown, UPDATE_REMINDER_VISIBLE_MS, UpdateReminderScheduler, pointInBounds, reminderBounds, reminderButtonFromUrl, reminderHtml,
   reminderMessage, type ReminderAction, type ReminderButton, type ReminderMessage, type ReminderTarget
 } from './update-reminder'
+import { ConfigFile, writeFileAtomic } from './config-file'
 import { APP_USER_MODEL_ID, createDesktopShortcut } from './desktop-shortcut'
 import { FilterSyncService } from './filter-sync/service'
 import { filterSyncBaseFrom } from './filter-sync/core'
@@ -57,6 +61,7 @@ import { filterSyncFetch } from './http'
 import { DEFAULT_SCAN_INTERVAL_MS, RuneshapeScan } from './ocr/runeshape-scan'
 import { StashScan } from './ocr/stash-scan'
 import { DEFAULT_CLIENT_LOGS, GameLogWatcher, resolveClientLogPath } from './game-log'
+import { readGuideLog } from './guide-log'
 import { execFile } from 'node:child_process'
 import { isStashCaptureFile, saveStashDump, type StashDumpData } from './ocr/stash-dump'
 import { StashCursor } from './stash-cursor'
@@ -70,8 +75,8 @@ import { AppLog, LogFileWriter, buildLogExport, captureConsole, consoleMethodFor
 import os from 'node:os'
 import { PerfMonitor, RendererPerfAccumulator, bgActiveFromConfigText, formatPerfSummary, isPerfFile, perfFileName, perfSummarySections, scanSnapshotOf, stashSnapshotOf, type ScenarioInput } from './perf/perf-monitor'
 import {
-  TOAST_FADE_MS, TOAST_VISIBLE_MS, isFirstRunAfterUpdate, parseLastRun, priceCheckHotkeyLabel, scanToastMessage, serializeLastRun,
-  shouldShowGameAttachToast, shouldShowStartupToast, stashArmMissToastMessage, toastBounds, toastHtml, toastLang, toastMessage, toastWorkArea, type ScanToastKind, type ToastMessage
+  TOAST_FADE_MS, TOAST_VISIBLE_MS, configRecoveredToastMessage, diskShortageToastMessage, hotkeyTakenToastMessage, isFirstRunAfterUpdate, parseLastRun, priceCheckHotkeyLabel, scanToastMessage, serializeLastRun,
+  shouldShowGameAttachToast, shouldShowStartupToast, startupInstallToastMessage, stashArmMissToastMessage, toastBounds, toastHtml, toastLang, toastMessage, toastWorkArea, type ScanToastKind, type ToastMessage
 } from './startup-toast'
 
 // WP-S:`--ocr-selftest <png>`:無視窗跑 OCR(capture 以外的整條)後結束;不拿單一實例鎖、不建視窗/托盤/熱鍵。
@@ -275,12 +280,16 @@ function migrateLegacyConfig () {
   }
 }
 if (!skipStartup) migrateLegacyConfig()
+// 2026-12-23:損毀時從備份還原、完好時備份(要在任何人讀設定之前)
+const configFile = new ConfigFile(CONFIG_PATH(), (msg, e) => { console.warn(msg, ...(e === undefined ? [] : [e])) })
+const configOpened = skipStartup ? null : configFile.openSync()
+if (configOpened) console.log(`[config] ${configOpened}`)
 
 // 第五輪 30.5:硬體加速改為設定(`hardwareAcceleration`,預設 false = 改版前一律關)。只能在 app ready 前決定 → 這裡同步讀設定檔
 // (在舊版設定搬移之後);selftest / 量測 / 控制參數 / 第二實例維持一律關。改了要重新啟動才生效(IPC `app-relaunch`)
 const HW_ACCEL_SETTING = (() => {
   if (skipStartup) return false
-  try { return hardwareAccelerationFromConfig(fsSync.readFileSync(CONFIG_PATH(), 'utf8')) } catch { return false }
+  try { return hardwareAccelerationFromConfig(configFile.readSync() ?? '') } catch { return false }
 })()
 if (shouldDisableHardwareAcceleration({ skipStartup, setting: HW_ACCEL_SETTING })) app.disableHardwareAcceleration()
 if (!skipStartup) console.log(`[main] 硬體加速 ${HW_ACCEL_SETTING ? '開' : '關'}(設定 hardwareAcceleration)`)
@@ -301,7 +310,7 @@ const FORCED_WINDOW_MODE: WindowMode | null = process.argv.includes('--window')
 function resolveWindowMode (): WindowMode {
   if (FORCED_WINDOW_MODE) return FORCED_WINDOW_MODE
   try {
-    const cfg = JSON.parse(fsSync.readFileSync(CONFIG_PATH(), 'utf8')) as { overlayMode?: boolean }
+    const cfg = JSON.parse(configFile.readSync() ?? '{}') as { overlayMode?: boolean }
     if (cfg.overlayMode === false) return 'window'
   } catch {}
   return 'overlay'
@@ -318,12 +327,7 @@ function windowTitleFor (cfg: HostConfigForMain, game: GameId): string {
  * overlay 模式換遊戲要重新啟動,renderer 可能來不及存檔,所以 main 自己寫。
  */
 function writeGameToConfig (game: GameId) {
-  let obj: Record<string, unknown> = {}
-  try { obj = JSON.parse(fsSync.readFileSync(CONFIG_PATH(), 'utf8')) as Record<string, unknown> } catch {}
-  if (obj.game === game) return
-  obj.game = game
-  fsSync.mkdirSync(path.dirname(CONFIG_PATH()), { recursive: true })
-  fsSync.writeFileSync(CONFIG_PATH(), JSON.stringify(obj, null, 2))
+  if (!configFile.setFieldSync('game', game)) return
   console.log(`[main] config.json game → ${game}`)
 }
 
@@ -333,12 +337,14 @@ function writeGameToConfig (game: GameId) {
  */
 function relaunchSelf (reason: string) {
   // 正則分享碼參數(--regex-share / --regex-share-file)只在這次啟動用一次:不帶進新行程,否則重新啟動後又跳一次確認
-  const args = stripRegexShareArgs(process.argv.slice(1))
+  const args = withRelaunchedFlag(stripRegexShareArgs(process.argv.slice(1)))
   console.log(`[main] 重新啟動(${reason}),relaunch args=${JSON.stringify(args)}`)
   quitting = true
   uiohookGate.shutdown()
   app.releaseSingleInstanceLock()
-  app.relaunch({ args })
+  // 可攜版的 execPath 在解壓暫存目錄裡,舊行程一結束就被刪掉 → 從可攜 exe 本體重新開
+  const portableExe = process.env.PORTABLE_EXECUTABLE_FILE
+  app.relaunch({ args, ...(portableExe ? { execPath: portableExe } : {}) })
   app.exit(0)
 }
 
@@ -751,7 +757,7 @@ interface TrayActions {
  */
 function initialTrayLang (): TrayLang {
   try {
-    const cfg = JSON.parse(fsSync.readFileSync(CONFIG_PATH(), 'utf8')) as { uiLanguage?: string, language?: string }
+    const cfg = JSON.parse(configFile.readSync() ?? '{}') as { uiLanguage?: string, language?: string }
     const v = cfg.uiLanguage ?? cfg.language
     if (v === 'en' || v === 'cmn-Hant' || v === 'cmn-Hans') return v
   } catch {}
@@ -1038,6 +1044,15 @@ if (!skipStartup) app.whenReady().then(() => {
   }
   app.on('will-quit', () => { revealScan.stop(); runeshapeScan.stop(); stashScan.stop(); stashCursor.stop() })
 
+  // 熱鍵被別的程式佔用 → 設定頁更新 + 右下角提示(同一組只提示一次;恢復後再被佔用會再提示)
+  let takenToasted = ''
+  const noteHotkeyRegistration = (r: HotkeyRegistration) => {
+    send('hotkey-registration', r)
+    const keys = r.ok ? [] : [...(r.error ?? '').matchAll(/"([^"]+)"/g)].map(m => m[1])
+    const sig = keys.join('|')
+    if (sig && sig !== takenToasted) presentToast(hotkeyTakenToastMessage(toastLang(hostCfg?.uiLanguage), keys), gameToastArea())
+    takenToasted = sig
+  }
   const shortcuts = new Shortcuts({
     mode: windowMode,
     overlay,
@@ -1046,6 +1061,7 @@ if (!skipStartup) app.whenReady().then(() => {
     gameConfig: new Poe2GameConfig(poe2ConfigPaths(process.platform, name => app.getPath(name))),
     // 第五輪 30.4:熱鍵查價讀剪貼簿前,被閒置隱藏的 overlay 先顯示(renderer 隱藏期間收不到視窗位置更新)
     beforeItemCopy: () => { overlayIdle?.wake('熱鍵查價') },
+    onRegistration: (r) => { noteHotkeyRegistration(r) },
     onItem: (e: ItemTextEvent) => {
       send('item-text', e)
       hotkeyPriority.noteItem()
@@ -1108,7 +1124,7 @@ if (!skipStartup) app.whenReady().then(() => {
     onRegexBookmark: (e) => { send('regex-bookmark-run', e) },
     // 2026-11-09:計時器熱鍵(遊戲本來就在前景,不搶焦點;overlay 閒置隱藏由 renderer 圖層回報喚醒)
     onTimer: (action) => { send('timer-action', action) },
-    // 2026-12-06 章節助手熱鍵
+    // 2026-12-06 章節助手熱鍵(2026-12-23 起另有縮小 / 展開)
     onGuide: (action) => { send('guide-action', action) }
   })
   // uiohook 掛鉤不在啟動時開:只在 WidgetAreaTracker 追蹤查價面板期間開(uiohook-gate.ts;送鍵不需要掛鉤)。
@@ -1135,7 +1151,11 @@ if (!skipStartup) app.whenReady().then(() => {
     const prevInteractable = overlay.onInteractableChange
     overlay.onInteractableChange = (v) => { prevInteractable?.(v); gamepad.setUiActive(v) }
   }
-  poeWindow?.on('active-change', (isActive) => { gamepad?.setGameActive(isActive) })
+  poeWindow?.on('active-change', (isActive) => {
+    gamepad?.setGameActive(isActive)
+    // 切回遊戲時收掉還在畫面上的更新提醒(之後切出遊戲再顯示)
+    if (isActive) interruptUpdateReminder?.()
+  })
   app.on('will-quit', () => { gamepadWatcher?.dispose() })
   const stashScroll = windowMode === 'overlay' && poeWindow
     ? new StashScroll({
@@ -1204,10 +1224,55 @@ if (!skipStartup) app.whenReady().then(() => {
   // 第 34 步:同一份狀態也交給更新提醒排程(有新版 → 右下角每 10 分鐘提醒)
   // eslint-disable-next-line prefer-const
   let updateReminder: UpdateReminderScheduler | undefined
+  /** 啟動時安裝更新中(提示 → 安裝程式關掉本程式) */
+  let updateInstalling = false
   const updater = new AppUpdater((info) => {
     send('updater-state', info)
     updateReminder?.setInfo(info)
+  }, (version, go) => {
+    // 上次下載好的新版:先提示再安裝(安裝時程式會關閉約一分鐘,完成後自動開啟);提醒視窗不再彈
+    if (relaunching) return // 已經要換遊戲重新啟動了:下次開啟再裝
+    updateInstalling = true
+    updateReminder?.stop()
+    presentToast(startupInstallToastMessage(toastLang(hostCfg?.uiLanguage), version), gameToastArea())
+    setTimeout(go, STARTUP_INSTALL_NOTICE_MS)
+    // 還活著 = 沒裝成 → 恢復可以換遊戲重新啟動
+    setTimeout(() => { updateInstalling = false }, 60_000).unref()
+  }, (s) => {
+    updateInstalling = false
+    presentToast(diskShortageToastMessage(toastLang(hostCfg?.uiLanguage), s), gameToastArea())
   })
+  const removeStalePortableDirs = async () => {
+    const stale = stalePortableDirs({
+      env: process.env, execPath: process.execPath, tempDir: os.tmpdir(), now: Date.now(),
+      list: dir => fsSync.readdirSync(dir), exists: p => fsSync.existsSync(p), mtimeMs: p => fsSync.statSync(p).mtimeMs
+    })
+    for (const dir of stale) {
+      await fs.rm(dir, { recursive: true, force: true })
+      console.log(`[portable] 清掉上次留下的解壓暫存 ${dir}`)
+    }
+  }
+  // 失效的捷徑改指到目前這支程式(shortcut-repair.ts);同步讀寫幾個檔,延後到啟動忙完之後
+  let shortcutsChecked = false
+  const repairShortcutsOnce = () => {
+    if (shortcutsChecked || process.platform !== 'win32' || !app.isPackaged) return
+    shortcutsChecked = true
+    setTimeout(() => {
+      const fixed = repairShortcuts({
+        isPackaged: app.isPackaged,
+        env: process.env,
+        execPath: process.execPath,
+        desktopDir: app.getPath('desktop'),
+        appDataDir: app.getPath('appData'),
+        exists: p => fsSync.existsSync(p),
+        list: dir => fsSync.readdirSync(dir),
+        read: file => shell.readShortcutLink(file),
+        update: (file, o) => shell.writeShortcutLink(file, 'update', o)
+      })
+      if (fixed.length) console.log(`[shortcut] 修好 ${fixed.length} 個失效的捷徑:${fixed.join('、')}`)
+      void removeStalePortableDirs().catch((e: unknown) => { console.warn('[portable] 清理暫存失敗', e) })
+    }, 10_000).unref()
+  }
   /** 先把視窗叫到前景,再請 renderer 開設定到該分頁。 */
   const openSettings = (tab: SettingsTabId) => {
     showApp()
@@ -1221,8 +1286,8 @@ if (!skipStartup) app.whenReady().then(() => {
   const runReminderAction = (t: ReminderTarget) => {
     console.log(`[update-reminder] 立即更新 v${t.version}(${t.action})`)
     if (t.action === 'install') {
-      reminder.stop()
-      updater.install()
+      if (updater.install()) reminder.stop()
+      else reminder.closed('action') // 磁碟空間不足等:沒裝,之後照常再提醒
       return
     }
     reminder.closed('action')
@@ -1237,7 +1302,8 @@ if (!skipStartup) app.whenReady().then(() => {
   const devAuto = [...(REMINDER_DEV?.auto ?? [])]
   const reminder: UpdateReminderScheduler = updateReminder = new UpdateReminderScheduler({
     timers: { now: () => Date.now(), setTimeout: (fn, ms) => setTimeout(fn, ms), clearTimeout: (h) => { clearTimeout(h as NodeJS.Timeout) } },
-    canShow: () => !(activeToast && !activeToast.isDestroyed()),
+    // 遊戲在前景時不跳(提醒在右下角、可點擊,會蓋住技能列):等使用者切出遊戲再顯示
+    canShow: () => !(activeToast && !activeToast.isDestroyed()) && !poeWindow?.isActive,
     intervalMs: REMINDER_DEV?.intervalMs,
     log: (m) => { console.log(m) },
     persistSkip: (version) => { send('update-reminder-skip', version) },
@@ -1313,7 +1379,7 @@ if (!skipStartup) app.whenReady().then(() => {
     openInBrowser: () => { openPreviewInBrowser().catch((e) => { console.error('[preview] 開啟失敗', e) }) },
     checkUpdate: () => { void updater.check() }
   })
-  // 第二個行程帶 `--quit` → 走與托盤「結束」相同的正常結束(exit code 0,會觸發結束時自動套用更新);
+  // 第二個行程帶 `--quit` → 走與托盤「結束」相同的正常結束(exit code 0,不安裝更新);
   // `--install-update` → 等同關於頁「立即重啟並更新」(只在 downloaded 時有作用);其餘 = 叫出視窗
   app.on('second-instance', (_e, argv, workingDirectory) => {
     if (argv.includes('--quit')) {
@@ -1350,15 +1416,7 @@ if (!skipStartup) app.whenReady().then(() => {
   const atlasSave = (file: string, contents: string): Promise<void> => {
     const run = async () => {
       if (typeof contents !== 'string') throw new Error('atlas save: contents 不是字串')
-      const tmp = file + '.tmp'
-      await fs.mkdir(path.dirname(file), { recursive: true })
-      try {
-        await fs.writeFile(tmp, contents, 'utf8')
-        await fs.rename(tmp, file)
-      } catch (e) {
-        await fs.rm(tmp, { force: true })
-        throw e
-      }
+      await writeFileAtomic(file, contents)
     }
     const prev = atlasSaveChains.get(file) ?? Promise.resolve()
     const next = prev.then(run, run)
@@ -1400,11 +1458,23 @@ if (!skipStartup) app.whenReady().then(() => {
   let deferredByPreview: { game: GameId, title: string, overlayMode: boolean } | null = null
   const scheduleRelaunch = (reason: string, game?: GameId) => {
     if (relaunching) return
+    if (updateInstalling) { // 正在更新:安裝程式會關掉並重開本程式,這時重新啟動會搶檔案。沒裝成的話之後要能再偵測到
+      detector.rearm()
+      return
+    }
     relaunching = true
     detector.stop()
     // 等 renderer 的設定存檔(debounce 300 ms)落地,再寫 game、重新啟動
     setTimeout(() => {
-      if (game) writeGameToConfig(game)
+      try {
+        if (game) writeGameToConfig(game)
+      } catch (e) {
+        // 沒寫進去就重新啟動會開回原本的遊戲、再偵測再重啟:先不重啟,下一輪偵測再試
+        console.warn('[main] 設定檔寫不進去,先不切換遊戲', e)
+        relaunching = false
+        detector.start()
+        return
+      }
       relaunchSelf(reason)
     }, 500)
   }
@@ -1421,7 +1491,7 @@ if (!skipStartup) app.whenReady().then(() => {
       if (overlay) {
         scheduleRelaunch(`自動偵測:${bound?.game}→${game}`, game)
       } else {
-        writeGameToConfig(game)
+        try { writeGameToConfig(game) } catch (e) { console.warn('[main] 設定檔寫不進去(renderer 之後會再存)', e) }
         if (hostCfg) hostCfg = { ...hostCfg, game }
         console.log(`[main] window 模式:通知 renderer 切換到 ${game}(不重新啟動)`)
         send('switch-game', game)
@@ -1453,8 +1523,8 @@ if (!skipStartup) app.whenReady().then(() => {
   // electron-overlay-window 只對綁定的那個標題發 attach / detach / focus / blur(原生 WinEvent hook 不把其他視窗的前景變化交給 JS),
   // 所以另一款遊戲啟動沒有事件可接 → 最壞延遲 = 退避上限 10 秒 + 第 2 次確認 2 秒(docs/game-auto-switch.md)。
   poeWindow?.on('active-change', () => { detector.nudge() })
-  powerMonitor.on('resume', () => { detector.nudge() })
-  powerMonitor.on('unlock-screen', () => { detector.nudge() })
+  powerMonitor.on('resume', () => { detector.nudge(); shortcuts.retryTaken() })
+  powerMonitor.on('unlock-screen', () => { detector.nudge(); shortcuts.retryTaken() })
 
   /** 第 16 步:辨識暫停 / 繼續的通知(語言跟 `uiLanguage`;熱鍵只在收到 host-config 後才註冊,hostCfg 一定有值) */
   function notifyScan (items: Array<{ kind: ScanToastKind, paused: boolean }>): void {
@@ -1507,15 +1577,21 @@ if (!skipStartup) app.whenReady().then(() => {
   }
 
   // ---- 2026-11-10 speedrun 計時器:監看 Client.txt(只讀;overlay + 計時器沒關 + 目前遊戲的路線開了自動開始 / 分段) ----
+  const openLog = async (p: string) => {
+    const h = await fs.open(p, 'r')
+    return {
+      size: async () => (await h.stat()).size,
+      read: async (buf: Buffer, position: number) => (await h.read(buf, 0, buf.length, position)).bytesRead,
+      close: async () => { await h.close() }
+    }
+  }
+  /** 章節助手要找的台詞(renderer 依路線資料給;其他對話不送出 main) */
+  let guideLines = new Set<string>()
+  let guideStart = ''
+  /** 回讀與監看共用:認出來的自己角色名兩邊都要知道 */
+  const guideParse = { start: () => guideStart, isLine: (t: string) => guideLines.has(t), names: new Set<string>() }
   const gameLog = new GameLogWatcher({
-    open: async (p) => {
-      const h = await fs.open(p, 'r')
-      return {
-        size: async () => (await h.stat()).size,
-        read: async (buf, position) => (await h.read(buf, 0, buf.length, position)).bytesRead,
-        close: async () => { await h.close() }
-      }
-    },
+    open: openLog,
     watch: (p, intervalMs, onChange) => {
       const listener = () => { onChange() }
       fsSync.watchFile(p, { interval: intervalMs }, listener)
@@ -1525,10 +1601,10 @@ if (!skipStartup) app.whenReady().then(() => {
       console.log(`[speedrun] 進入區域 ${e.area}(等級 ${e.level})`)
       send('game-area', e)
     },
-    onLevel: (e) => {
-      console.log(`[guide] 升級:${e.name}(${e.cls})等級 ${e.level}`)
-      send('game-level', e)
-    },
+    guideOn: () => hostCfg?.campaignGuide === true,
+    onGuide: (e) => { send('guide-log', e) },
+    onTruncate: () => { if (hostCfg?.campaignGuide === true) send('guide-log-ready') },
+    guide: guideParse,
     log: (m) => { console.log(m) }
   })
   let clientLogStatus: ClientLogStatus = { path: null, reason: 'off' }
@@ -1557,22 +1633,30 @@ if (!skipStartup) app.whenReady().then(() => {
     gameLogQueue = gameLogQueue.then(async () => {
       const cfg = hostCfg
       // 計時器自動開始 / 分段,或 2026-12-06 章節助手(PoE1 / PoE2)
+      const before = gameLog.path
+      const stop = async (): Promise<void> => {
+        await gameLog.setTarget(null)
+        // 遊戲關了 → renderer 知道沒有記錄可接(之後選角色只是看)
+        if (before && cfg?.campaignGuide === true) send('guide-log-ready')
+      }
       const want = windowMode === 'overlay' && cfg != null &&
         ((cfg.timerDisplay !== 'off' && cfg.speedrunAutoLog === true) || cfg.campaignGuide === true)
       if (!want || !cfg) {
         clientLogStatus = { path: null, reason: 'off' }
-        await gameLog.setTarget(null)
+        await stop()
         return
       }
       if (!gameAttached) {
         clientLogStatus = { path: null, reason: 'no-game' }
-        await gameLog.setTarget(null)
+        await stop()
         return
       }
       if (refreshExes || gameExes == null) gameExes = await findGameExes(cfg)
       const target = resolveClientLogPath({ manual: cfg.clientLogPath ?? '', processExes: gameExes, exists: p => fsSync.existsSync(p), defaults: DEFAULT_CLIENT_LOGS[cfg.game] })
       if (!target && clientLogStatus.reason !== 'not-found') console.log('[speedrun] 找不到 Client.txt(遊戲沒開或安裝在其他位置;可在設定手動選擇)')
       await gameLog.setTarget(target, undefined, refreshExes)
+      // 章節助手:換了檔案 / 遊戲剛開 → renderer 重新回讀這一輪的進度
+      if (gameLog.path && (refreshExes || gameLog.path !== before) && cfg.campaignGuide === true) send('guide-log-ready')
       clientLogStatus = gameLog.watching ? { path: gameLog.path, reason: 'ok' } : { path: null, reason: 'not-found' }
     }).catch((e: unknown) => { console.warn('[speedrun] 監看 Client.txt 失敗', e) })
   }
@@ -1611,6 +1695,7 @@ if (!skipStartup) app.whenReady().then(() => {
     reminder.setConfig({ enabled: cfg.updateReminder !== false, skippedVersion: cfg.updateSkippedVersion ?? null })
     if (ctx.source !== 'preview') reminder.setBlocked(PREVIEW_ON_START)
     updater.checkAtStartup()
+    repairShortcutsOnce()
     // 啟動提示:Electron 視窗第一次送來的設定(renderer 已就緒、熱鍵 / 介面語言已知);預覽端與 `--preview` 啟動不顯示
     if (shouldShowStartupToast({
       enabled: cfg.startupToast,
@@ -1621,12 +1706,14 @@ if (!skipStartup) app.whenReady().then(() => {
       alreadyShown: startupToastShown || relaunching
     })) {
       startupToastShown = true
-      presentToast(toastMessage({
-        lang: toastLang(cfg.uiLanguage),
-        version: app.getVersion(),
-        hotkey: priceCheckHotkeyLabel(cfg.hotkeyHold, cfg.hotkey),
-        updated: startupUpdated
-      }), gameToastArea()) // 啟動時遊戲已 attach → 遊戲所在螢幕;沒有遊戲 → 主螢幕
+      presentToast(configOpened === 'restored' || configOpened === 'broken'
+        ? configRecoveredToastMessage(toastLang(cfg.uiLanguage), configOpened === 'restored')
+        : toastMessage({
+          lang: toastLang(cfg.uiLanguage),
+          version: app.getVersion(),
+          hotkey: priceCheckHotkeyLabel(cfg.hotkeyHold, cfg.hotkey),
+          updated: startupUpdated
+        }), gameToastArea()) // 啟動時遊戲已 attach → 遊戲所在螢幕;沒有遊戲 → 主螢幕
     } else if (ctx.source !== 'preview') {
       startupToastShown = true // 第一次設定就關著 → 之後打開也不補顯示(只在啟動時)
     }
@@ -1702,7 +1789,7 @@ if (!skipStartup) app.whenReady().then(() => {
   const bgActiveNow = async (): Promise<boolean | null> => {
     if (bgActive === undefined) {
       let text = ''
-      try { text = await fs.readFile(CONFIG_PATH(), 'utf8') } catch { /* 沒有設定檔 */ }
+      text = configFile.readSync() ?? ''
       if (bgActive === undefined) bgActive = text ? bgActiveFromConfigText(text) : null
     }
     return bgActive
@@ -1867,16 +1954,13 @@ if (!skipStartup) app.whenReady().then(() => {
     'http-abort': { kind: 'invoke', fn: (ctx, requestId: unknown) => abortHostFetch(abortKeyOf(ctx, requestId)) },
     'config-load': {
       kind: 'invoke',
-      fn: async () => {
-        try { return await fs.readFile(CONFIG_PATH(), 'utf8') } catch { return null }
-      }
+      fn: () => configFile.load()
     },
     'config-save': {
       kind: 'invoke',
       fn: async (ctx, contents: string) => {
         if (typeof contents !== 'string') throw new Error('config-save: contents 不是字串')
-        await fs.mkdir(path.dirname(CONFIG_PATH()), { recursive: true })
-        await fs.writeFile(CONFIG_PATH(), contents)
+        await configFile.save(contents)
         bgActive = bgActiveFromConfigText(contents) // B8:效能診斷的情境標記用記憶體裡的值
         const ev: ConfigChangedEvent = { contents, source: ctx.source === 'preview' ? `preview:${ctx.clientId ?? ''}` : 'electron' }
         console.log(`[main] config-save from ${ev.source}(${contents.length} 字元)→ broadcast config-changed`)
@@ -1894,10 +1978,7 @@ if (!skipStartup) app.whenReady().then(() => {
       fn: (ctx, contents: string) => {
         const run = async () => {
           const file = REGEX_STATE_PATH()
-          const tmp = file + '.tmp'
-          await fs.mkdir(path.dirname(file), { recursive: true })
-          await fs.writeFile(tmp, contents, 'utf8')
-          await fs.rename(tmp, file)
+          await writeFileAtomic(file, contents)
           // 2026-12-19:遊戲內視窗 ↔ 瀏覽器設定頁同步(原本只寫檔,另一端要重開才看得到、下次存檔還會蓋掉)
           const ev: ConfigChangedEvent = { contents, source: ctx.source === 'preview' ? `preview:${ctx.clientId ?? ''}` : 'electron' }
           send('regex-state-changed', ev)
@@ -1919,15 +2000,7 @@ if (!skipStartup) app.whenReady().then(() => {
         const run = async () => {
           if (typeof contents !== 'string') throw new Error('dust-ui-save: contents 不是字串')
           const file = DUST_UI_PATH()
-          const tmp = file + '.tmp'
-          await fs.mkdir(path.dirname(file), { recursive: true })
-          try {
-            await fs.writeFile(tmp, contents, 'utf8')
-            await fs.rename(tmp, file)
-          } catch (e) {
-            await fs.rm(tmp, { force: true })
-            throw e
-          }
+          await writeFileAtomic(file, contents)
         }
         const next = dustSaveChain.then(run, run)
         dustSaveChain = next.catch(() => {})
@@ -1946,15 +2019,7 @@ if (!skipStartup) app.whenReady().then(() => {
         const run = async () => {
           if (typeof contents !== 'string') throw new Error('boss-profit-ui-save: contents 不是字串')
           const file = BOSS_UI_PATH()
-          const tmp = file + '.tmp'
-          await fs.mkdir(path.dirname(file), { recursive: true })
-          try {
-            await fs.writeFile(tmp, contents, 'utf8')
-            await fs.rename(tmp, file)
-          } catch (e) {
-            await fs.rm(tmp, { force: true })
-            throw e
-          }
+          await writeFileAtomic(file, contents)
         }
         const next = bossSaveChain.then(run, run)
         bossSaveChain = next.catch(() => {})
@@ -1986,15 +2051,7 @@ if (!skipStartup) app.whenReady().then(() => {
       fn: (_ctx, game: string, league: string, contents: string) => {
         const run = async () => {
           const file = ninjaFile(game, league)
-          const tmp = `${file}.tmp${process.pid}`
-          await fs.mkdir(path.dirname(file), { recursive: true })
-          try {
-            await fs.writeFile(tmp, contents, 'utf8')
-            await fs.rename(tmp, file)
-          } catch (e) {
-            await fs.rm(tmp, { force: true })
-            throw e
-          }
+          await writeFileAtomic(file, contents)
         }
         const next = ninjaSaveChain.then(run, run)
         ninjaSaveChain = next.catch(() => {})
@@ -2053,8 +2110,7 @@ if (!skipStartup) app.whenReady().then(() => {
       preview: false,
       fn: async (_ctx, contents: unknown) => {
         if (isConfigContents(contents)) {
-          await fs.mkdir(path.dirname(CONFIG_PATH()), { recursive: true })
-          await fs.writeFile(CONFIG_PATH(), contents)
+          await configFile.save(contents)
         }
         relaunchSelf('設定:重新啟動(硬體加速)')
       }
@@ -2063,6 +2119,29 @@ if (!skipStartup) app.whenReady().then(() => {
     // 只複製選到的那一個檔;成功後刪掉資料夾裡其他舊的背景圖(只刪合法檔名的檔)。預覽端不開放(對話框在桌面上)
     'bg-pick': { kind: 'invoke', preview: false, fn: async () => (await pickImagesInto(BG_DIR(), 'bg', 'Background image'))[0] ?? null },
     // 2026-11-10 speedrun:Client.txt 監看狀態 / 手動選檔(只回路徑,設定由 renderer 寫;預覽端不開放)
+    // 2026-12-23 章節助手:回讀這一輪的進度(guide-log.ts);沒在監看 = null(遊戲沒開)
+    'guide-log-read': {
+      kind: 'invoke',
+      preview: false,
+      fn: async (_ctx, req: GuideLogRequest): Promise<GuideLogReplay | null> => {
+        await gameLogQueue
+        guideLines = new Set(req.lines)
+        guideStart = req.start
+        for (const n of req.names) guideParse.names.add(n)
+        const p = gameLog.path
+        if (!p) return null
+        const t0 = performance.now()
+        const file = await openLog(p)
+        try {
+          const r = await readGuideLog(file, { ...guideParse, from: req.from })
+          console.log(`[guide] 回讀 Client.txt(${r.full ? '全部' : '接續上次登入'}):${r.events.length} 個事件(${Math.round(performance.now() - t0)} ms)`)
+          if (r.foreign) { console.log('[guide] 這份 Client.txt 是另一代遊戲的,不用'); return null }
+          return r
+        } finally {
+          await file.close()
+        }
+      }
+    },
     'client-log-status': { kind: 'invoke', preview: false, fn: async () => { await gameLogQueue; return clientLogStatus } },
     'client-log-pick': {
       kind: 'invoke',

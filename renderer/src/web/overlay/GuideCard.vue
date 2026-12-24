@@ -7,24 +7,55 @@
   - 2026-12-11:懸浮選單開著時右下角有縮放把手(overlay-scale.ts;拖曳 = 改 `fontSize`,整張小卡用 em 排版所以等比例縮放;雙擊回預設)。
     PoE2 有區域等級資料(第 1–4 章)時,標題下一行顯示區域等級 / 建議等級(角色等級低於建議 / 最低時變色),下一站也帶建議等級。
   - 2026-12-11:「➞ 前往 X」的區域名與下一站加底線,懸浮選單開著時滑上去顯示區域小視窗(AreaPeek.vue;1 / 2 代都有)。
+  - 2026-12-23 三種樣子:完整(原本的內容 + 每步前面的勾選框)、簡易(`campaignGuide.mode` = 'simple':這一區的待辦清單 + 建議等級)、
+    縮成一行(`collapsed`,熱鍵或右上「－」;擋到倉庫 / 背包時用)。打勾由 Client.txt 自動判斷(guide-todo.ts),懸浮選單開著時可手動點。
   - 不送任何輸入。
 -->
 <template>
-  <div v-if="visible" ref="el" class="gd" :class="{ movable: interactive, dragging, mono: !config.campaignGuide.colored }" :style="{ left: place.left + 'px', top: place.top + 'px', fontSize: fontPx + 'px' }"
+  <div v-if="visible" ref="el" class="gd" :class="{ movable: interactive, dragging, mono: !config.campaignGuide.colored, mini: collapsed }" :style="{ left: place.left + 'px', top: place.top + 'px', fontSize: fontPx + 'px' }"
     data-guide="card" :title="interactive ? t('ppz.guide.drag') : undefined"
     @pointerdown="onDown" @pointermove="onMove" @pointerup="onUp" @pointercancel="onUp">
     <div class="gd-head">
       <span class="gd-act">{{ actText(act) }}</span>
       <span class="gd-area" data-guide="area">{{ areaName }}</span>
+      <span v-if="todos.length" class="gd-count" data-guide="todo-count">{{ todos.filter(x => x.done).length }}/{{ todos.length }}</span>
+      <button v-if="interactive" type="button" class="gd-fold" data-action="guide-toggle" :aria-expanded="!collapsed" :aria-label="t(collapsed ? 'ppz.guide.expand' : 'ppz.guide.collapse')" :title="t(collapsed ? 'ppz.guide.expand' : 'ppz.guide.collapse')"
+        @pointerdown.stop @click="guideAction('toggle')"><i class="fas" :class="collapsed ? 'fa-plus' : 'fa-minus'" aria-hidden="true"></i></button>
     </div>
+    <!-- 兩個角色以上才標:進度與打勾是哪一隻的(自動認,認錯可在這裡改) -->
+    <div v-if="guideChars.length > 1 && charLabel && !collapsed" class="gd-who" data-guide="char">
+      <select v-if="interactive" :value="guideChar?.id" data-action="guide-char" :aria-label="t('ppz.guide.char')" @pointerdown.stop @change="pickGuideChar(($event.target as HTMLSelectElement).value)">
+        <option v-for="c in guideChars" :key="c.id" :value="c.id">{{ charText(c) }}</option>
+      </select>
+      <template v-else>{{ charLabel }}</template>
+    </div>
+    <template v-if="!collapsed">
     <div v-if="lvLine" class="gd-lv" :class="lvLine.tone" data-guide="area-level" :data-tone="lvLine.tone">{{ lvLine.text }}</div>
     <div v-if="offRoute" class="gd-off" data-guide="off-route">{{ t('ppz.guide.off_route', { area: offRoute }) }}</div>
+    <template v-if="simple">
+      <ul v-if="todos.length" class="gd-todos" data-guide="todos">
+        <li v-for="x in todos" :key="x.key" class="gd-todo" :class="[x.k, { done: x.done }]" :data-todo="x.key">
+          <button type="button" class="gd-box" role="checkbox" :aria-checked="x.done" :aria-label="x.label" :tabindex="interactive ? 0 : -1" data-action="guide-todo"
+            @pointerdown.stop @click="setGuideTodo([x.key], !x.done)" />
+          <span class="gd-todo-text" :class="{ 'gd-todo-click': interactive }" @pointerdown.stop @click="interactive && setGuideTodo([x.key], !x.done)"><span v-if="x.k === 'perm'" class="gd-star" :title="t('ppz.guide.todo_perm')">★ </span><span
+            v-for="(y, n) in x.parts" :key="n" :class="y.k ? `k-${y.k}` : undefined">{{ y.k === 'waypoint' ? `【${y.text}】` : y.text }}</span><span v-if="x.k === 'opt'" class="gd-opt"> {{ t('ppz.guide.todo_opt') }}</span></span>
+        </li>
+      </ul>
+      <div v-else class="gd-text gd-none" data-guide="no-todo">{{ t('ppz.guide.todo_none') }}</div>
+    </template>
+    <template v-else>
     <ol class="gd-steps">
-      <li v-for="s in rows" :key="`${s.act}-${s.i}`" class="gd-step" :data-step="`${s.act}-${s.i}`">
+      <li v-for="s in rows" :key="`${s.act}-${s.i}`" class="gd-step" :class="{ done: s.done }" :data-step="`${s.act}-${s.i}`">
+        <button v-if="s.todoKeys.length" type="button" class="gd-box in-step" role="checkbox" :aria-checked="s.done" :aria-label="[s.parts, ...s.list].map(l => l.map(x => x.text).join('')).join(' ')" :tabindex="interactive ? 0 : -1" data-action="guide-step-done"
+          @pointerdown.stop @click="setGuideTodo(s.todoKeys, !s.done)" />
         <div v-if="s.parts.some(x => x.text)" class="gd-text" :class="{ move: s.move, warn: s.warn }" :data-warn="s.warn ? '' : undefined"><span v-if="s.warn" class="gd-warn-icon" aria-hidden="true">⚠ </span><span v-for="(x, n) in s.parts" :key="n" :class="[x.k ? `k-${x.k}` : undefined, { 'gd-place': x.area }]" :data-kind="x.k" :data-area="x.area"
           @mouseenter="x.area && peekAt(x.area, $event)" @mouseleave="x.area && peekOff()">{{ x.k === 'waypoint' ? `【${x.text}】` : x.text }}</span></div>
         <!-- 2026-12-11 PoE2 1.0 第 5、6 章還沒有攻略:空白步驟顯示「目前暫無攻略」 -->
         <div v-else class="gd-text gd-none" data-guide="no-guide">{{ t('ppz.guide.no_guide') }}</div>
+        <!-- 要選一個 / 要找齊幾樣的:一項一行(2026-12-23 使用者要求) -->
+        <ul v-if="s.list.length" class="gd-list" :class="{ warn: s.warn }" data-guide="list">
+          <li v-for="(l, k) in s.list" :key="k"><span v-for="(x, n) in l" :key="n" :class="x.k ? `k-${x.k}` : undefined">{{ x.text }}</span></li>
+        </ul>
         <div v-if="s.reward" class="gd-reward" data-guide="reward">
           <span v-if="s.reward.skill" class="gd-pill gold">{{ t('ppz.guide.skill_points', { n: s.reward.skill }) }}</span>
           <span v-if="s.reward.respec" class="gd-pill">{{ t('ppz.guide.respec_points', { n: s.reward.respec }) }}</span>
@@ -69,15 +100,16 @@
       <div v-if="planView.removed.length" class="gd-removed" data-guide="plan-removed">{{ t('ppz.guide.plan.remove') }}:{{ planView.removed.join(t('ppz.guide.sep')) }}</div>
       <div v-for="(nt, n) in planView.notes" :key="'n' + n" class="gd-note" :class="{ warn: nt.warn }" data-guide="plan-note">{{ nt.warn ? '⚠ ' : '' }}{{ nt.text }}</div>
     </div>
-    <!-- 迷你地圖(2026-12-09,PoE1):目前區域與下一站放大顯示 -->
+    <!-- 迷你地圖(2026-12-09;PoE2 2026-12-23 起):目前區域與下一站放大顯示 -->
     <div v-if="mini" class="gd-mini" data-guide="mini-map">
-      <act-map :map="mini.map" :panel="mini.panel" :view="mini.view" :lang="lang" :order="mini.order" :current="mini.cur" :next="mini.next" labels="marked" />
+      <act-map :map="mini.map" :panel="mini.panel" :marks="mini.marks" :view="mini.view" :lang="lang" :order="mini.order" :current="mini.cur" :next="mini.next" labels="marked" />
     </div>
     <div v-if="nextChange" class="gd-next-change" data-guide="plan-next">{{ t('ppz.guide.plan.next_change', { where: nextChange }) }}</div>
     <div v-if="nextName" class="gd-next" data-guide="next-stop">{{ nextLine[0] }}<span class="gd-place" data-guide="next-place" :data-area="guideNextStop?.area"
       @mouseenter="guideNextStop && peekAt(guideNextStop.area, $event)" @mouseleave="peekOff()">{{ nextRec ? nextName.slice(0, -nextRec.length) : nextName }}</span>{{ nextRec }}{{ nextLine[1] }}</div>
+    </template>
     <area-peek v-if="peek && interactive" :area="peek.area" :lang="lang" :anchor="peek.anchor" :card="peek.card" />
-    <div v-if="!poe2" class="gd-foot">
+    <div v-if="!poe2 && !simple" class="gd-foot">
       <span data-guide="class">{{ classLine }}</span>
     </div>
     <div v-if="interactive" class="gd-ctrl">
@@ -89,8 +121,10 @@
       </select>
       <button type="button" class="gd-btn" data-action="guide-next" :aria-label="t('ppz.guide.next')" :title="t('ppz.guide.next')"
         @pointerdown.stop @click="guideAction('next')"><i class="fas fa-chevron-right" aria-hidden="true"></i></button>
+      <button type="button" class="gd-btn gd-mode" data-action="guide-mode" @pointerdown.stop @click="config.campaignGuide.mode = simple ? 'full' : 'simple'">{{ t(simple ? 'ppz.guide.mode_full' : 'ppz.guide.mode_simple') }}</button>
     </div>
-    <div v-if="interactive" class="ov-resize" data-action="guide-resize" :title="t('ppz.overlay_resize')" :aria-label="t('ppz.overlay_resize')"
+    </template>
+    <div v-if="interactive && !collapsed" class="ov-resize" data-action="guide-resize" :title="t('ppz.overlay_resize')" :aria-label="t('ppz.overlay_resize')"
       @pointerdown="rs.onDown" @pointermove="rs.onMove" @pointerup="rs.onUp" @pointercancel="rs.onUp" @dblclick.stop="config.campaignGuide.fontSize = GUIDE_FONT_DEFAULT"></div>
     <div v-if="rs.draft.value != null" class="ov-scale-tip" data-guide="scale-tip">{{ fontPx }} px</div>
   </div>
@@ -103,11 +137,14 @@ import { AppConfig } from '../Config'
 import { overlayLayers } from './overlay-content'
 import { overlayPlace, overlayPosOf } from './float-menu-geom'
 import { Host } from '../background/IPC'
-import { actName, areaLabel, areaLevel, areaParamId, filterReward, gemLabel, gemSearchStrings, levelTone, pickText, questReward, stepKey, stepParts } from '../../../../core/src/campaign/guide'
+import { actName, areaLabel, areaLevel, areaParamId, filterReward, gemLabel, gemSearchStrings, levelTone, pickText, questReward, stepKey, stepList, stepParts } from '../../../../core/src/campaign/guide'
+import { todoParts } from '../../../../core/src/campaign/todo'
 import { GUIDE_FONT_DEFAULT, GUIDE_FONT_MAX, GUIDE_FONT_MIN } from './guide-config'
 import { useScaleHandle } from './overlay-scale'
 import { isPoe2Guide, guideAction, guideActive, guideBlock, guideData, guideGemPlan, guideJumpAct, guideLang, guideNextStop, guideOffRoute, guidePlan, guidePlanStage, guideStageBanner, guideSteps, loadGuideData, campaignMaps, loadCampaignMaps } from './guide-state'
-import { fitView, pinOfArea, pinOrder } from '../../../../core/src/campaign/map'
+import { guideBlockTodos, guideChar, guideChars, pickGuideChar, setGuideTodo } from './guide-todo'
+import type { GuideChar } from '../../../../core/src/campaign/chars'
+import { fitView, pinOfArea, pinOrder, zoomOpt } from '../../../../core/src/campaign/map'
 import ActMap from './ActMap.vue'
 import AreaPeek from './AreaPeek.vue'
 import { stageDiff } from '../../../../core/src/campaign/plan'
@@ -148,7 +185,7 @@ const nextRec = computed(() => {
   const lv = g && n && config.campaignGuide.areaLevel ? areaLevel(g, n.area) : null
   return lv?.rec != null ? t('ppz.guide.rec_short', { n: lv.rec }) : ''
 })
-/** 目前區域的等級列(PoE2;建議 / 最低等級只有第 1–4 章;沒有資料 / 關掉 = null) */
+/** 目前區域的等級列(PoE1 只有區域等級;PoE2 建議 / 最低等級只有第 1–4 章;沒有資料 / 關掉 = null) */
 const lvLine = computed(() => {
   const g = guideData.value
   const a = block.value[0]?.step.area
@@ -166,12 +203,12 @@ const offRoute = computed(() => {
   return g && a ? areaLabel(g, a, lang.value) : ''
 })
 
-// 迷你地圖:PoE1 + 設定開著;以目前區域為中心,下一站在同一章就一起框進來
-// 地名懸停小視窗也要用(2026-12-11):PoE1 一律載入,迷你地圖關著也一樣
-watch(() => active.value && !poe2.value, (on) => { if (on) void loadCampaignMaps() }, { immediate: true })
+// 迷你地圖:設定開著;以目前區域為中心,下一站在同一章就一起框進來
+// 地名懸停小視窗也要用(2026-12-11):一律載入,迷你地圖關著也一樣
+watch(() => active.value && config.game, (on) => { if (on) void loadCampaignMaps() }, { immediate: true })
 const mini = computed(() => {
   const m = campaignMaps.value
-  if (!m || poe2.value || !config.campaignGuide.miniMap) return null
+  if (!m || !config.campaignGuide.miniMap) return null
   const a = act.value
   const map = m.acts[a]
   const cur = pinOfArea(map, block.value[0]?.step.area)
@@ -182,11 +219,26 @@ const mini = computed(() => {
   return {
     map,
     panel: m.panel,
-    view: fitView(pts, m.panel, { aspect: 2, minW: 240, pad: 34 }),
+    marks: isPoe2Guide(),
+    view: fitView(pts, m.panel, { aspect: 2, ...zoomOpt(m, 'mini') }),
     order: pinOrder(map, guideSteps.value, a),
     cur: cur.id,
     next: next && next !== cur ? next.id : null
   }
+})
+
+const simple = computed(() => config.campaignGuide.mode === 'simple')
+const collapsed = computed(() => config.campaignGuide.collapsed)
+const charText = (c: GuideChar) => [c.name ?? t(c.fresh ? 'ppz.guide.char_new' : 'ppz.guide.char_unknown'), c.level ? `Lv ${c.level}` : ''].filter(Boolean).join(' · ')
+const charLabel = computed(() => guideChar.value ? charText(guideChar.value) : '')
+/** 這一區的待辦(簡易版清單、標題的完成數);PoE1 沒有短句 = 步驟本身 */
+const todos = computed(() => {
+  const g = guideData.value
+  if (!g) return []
+  return guideBlockTodos.value.map(it => {
+    const parts = todoParts(g, guideSteps.value, it, lang.value)
+    return { ...it, parts, label: parts.map(x => x.text).join('') }
+  })
 })
 
 const rows = computed(() => {
@@ -204,10 +256,14 @@ const rows = computed(() => {
         return { npc: g.npcs[b.npc] ? pickText(g.npcs[b.npc], lang.value) : b.npc, names, search: gemSearchStrings(names) }
       })
     }
+    const mine = guideBlockTodos.value.filter(x => guideSteps.value[x.idx] === s)
     return {
       act: s.act,
       i: s.i,
+      todoKeys: mine.map(x => x.key),
+      done: mine.length > 0 && mine.every(x => x.done),
       parts: placeParts(g, s),
+      list: stepList(g, s.step, lang.value),
       move: s.step.t.startsWith('➞') || s.step.t === '{waypoint}' || s.step.t === '{logout}',
       warn: s.step.warn === true,
       reward,
@@ -435,24 +491,54 @@ onUnmounted(() => {
 .gd-steps { list-style: none; margin: 0.25em 0 0; padding: 0; }
 .gd-step { padding: 0.16em 0; }
 .gd-step + .gd-step { border-top: 1px solid rgb(255 255 255 / 0.06); }
+.gd-who { margin-top: 0.15em; font-size: 0.82em; color: #b6bcc6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gd-who select { max-width: 100%; height: 1.9em; padding: 0 0.3em; border-radius: 0.3em; background: rgb(29 29 29 / 0.86); color: #fff; }
+.gd-count { margin-left: auto; font-size: 0.85em; opacity: 0.8; font-variant-numeric: tabular-nums; }
+.gd-fold { flex: none; align-self: center; width: 1.7em; height: 1.5em; border-radius: 0.3em; background: rgb(29 29 29 / 0.86); color: #fff; font-size: 0.8em; line-height: 1; }
+.gd-count + .gd-fold { margin-left: 0; }
+.gd-fold { margin-left: auto; }
+.gd-fold:hover { background: rgb(60 60 60 / 0.9); }
+/* 縮成一行:寬度跟內容走,盡量不擋倉庫 / 背包 */
+.gd.mini { width: max-content; max-width: 21em; padding: 0.2em 0.5em; }
+.gd.mini .gd-head { padding-bottom: 0; border-bottom: 0; }
+/* 待辦勾選框:平常只顯示(小卡點擊穿透),懸浮選單開著時可點 */
+.gd-box { flex: none; position: relative; width: 0.95em; height: 0.95em; margin-top: 0.22em; padding: 0; border: 1px solid rgb(255 255 255 / 0.55); border-radius: 0.2em; background: rgb(0 0 0 / 0.25); }
+.gd-box[aria-checked='true'] { border-color: #6fcf7c; background: #3f9e4d; }
+.gd-box[aria-checked='true']::after { content: ''; position: absolute; left: 0.27em; top: 0.06em; width: 0.24em; height: 0.5em; border: solid #fff; border-width: 0 0.13em 0.13em 0; transform: rotate(45deg); }
+.gd.movable .gd-box { cursor: pointer; }
+.gd.movable .gd-box:hover { border-color: #fff; }
+.gd-todos { list-style: none; margin: 0.3em 0 0; padding: 0; }
+.gd-todo { display: flex; gap: 0.45em; padding: 0.1em 0; }
+.gd-todo-text { min-width: 0; }
+.gd-todo-click { cursor: pointer; }
+.gd-star { color: var(--gold, #d8aa4b); }
+.gd-todo.perm .gd-todo-text { font-weight: 600; }
+.gd-todo.opt .gd-todo-text { color: #b6bcc6; }
+.gd-opt { margin-left: 0.3em; font-size: 0.82em; opacity: 0.75; }
+.gd-todo.done .gd-todo-text { opacity: 0.5; text-decoration: line-through; }
+.gd-box.in-step { float: left; margin-right: 0.4em; }
+.gd-step.done > :not(.gd-box) { opacity: 0.5; }
 .gd-text.move { color: #c9d6e8; }
-.gd-text.warn { color: #ffb35c; }
+.gd-text.warn, .gd-list.warn { color: #ffb35c; }
+.gd-list { list-style: disc; margin: 0.05em 0 0.1em 0.35em; padding-left: 1.25em; }
+.gd-list li { padding: 0.04em 0; }
+.gd-list li::marker { color: rgb(255 255 255 / 0.55); }
 /* 2026-12-06 分色(參考 PoeAreaHint 的分層):要殺的紅、要拿的綠、傳送點藍(加【】)、任務金、區域淡紫、下一站橘;.mono = 單色 */
-.gd-text .k-kill { color: #ff8f80; }
-.gd-text .k-item { color: #9be39b; }
-.gd-text .k-waypoint { color: #8fd3ff; }
-.gd-text .k-quest { color: var(--gold, #d8aa4b); }
-.gd-text .k-area, .gd-text .k-trial { color: #c8b8ff; }
+.gd .k-kill { color: #ff8f80; }
+.gd .k-item { color: #9be39b; }
+.gd .k-waypoint { color: #8fd3ff; }
+.gd .k-quest { color: var(--gold, #d8aa4b); }
+.gd .k-area, .gd .k-trial { color: #c8b8ff; }
 /* 2026-12-07 PoE2:天賦點金黃、精魂紫紅、技能 / 輔助寶石青綠(遊戲裡寶石名的顏色) */
-.gd-text .k-passive { color: #ffd76e; }
-.gd-text .k-spirit { color: #f39cff; }
-.gd-text .k-gem { color: #4fd8c8; }
+.gd .k-passive { color: #ffd76e; }
+.gd .k-spirit { color: #f39cff; }
+.gd .k-gem { color: #4fd8c8; }
 .gd-mini { margin-top: 0.35em; font-size: 0.82em; }
 .gd-next { margin-top: 0.3em; color: #ffb36b; font-size: 0.95em; }
 /* 地名(懸浮選單開著時滑上去看小視窗) */
 .gd-place { text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 0.18em; text-decoration-thickness: 1px; }
 .gd.movable .gd-place { cursor: help; text-decoration-style: solid; }
-.gd.mono .gd-text, .gd.mono .gd-text span, .gd.mono .gd-next { color: inherit; }
+.gd.mono .gd-text, .gd.mono .gd-text span, .gd.mono .gd-list, .gd.mono .gd-list span, .gd.mono .gd-todo-text span, .gd.mono .gd-next { color: inherit; }
 .gd-reward { display: flex; flex-wrap: wrap; gap: 0.25em; margin: 0.15em 0 0 0.6em; font-size: 0.88em; }
 .gd-pill { padding: 0 0.4em; border-radius: 0.3em; background: rgb(255 255 255 / 0.1); }
 .gd-pill.gold { color: var(--gold, #d8aa4b); }
@@ -494,6 +580,7 @@ onUnmounted(() => {
 .muted { color: #9aa0a6; }
 .gd-ctrl { display: flex; justify-content: flex-end; align-items: center; gap: 0.3em; margin-top: 0.35em; }
 .gd-btn { width: 2em; height: 2em; border-radius: 0.3em; background: rgb(29 29 29 / 0.86); color: #fff; line-height: 1; }
+.gd-btn.gd-mode { width: auto; flex: none; margin-right: 0.8em; padding: 0 0.6em; font-size: 0.9em; white-space: nowrap; }
 .gd-btn:hover { background: rgb(60 60 60 / 0.9); }
 .gd-sel { height: 2em; border-radius: 0.3em; background: rgb(29 29 29 / 0.86); color: #fff; padding: 0 0.3em; }
 /* 2026-12-11 縮放把手(懸浮選單開著時,右下角;overlay-scale.ts) */

@@ -16,6 +16,12 @@ const read = (n: number): ParsedItem => {
   if (r.isErr()) throw new Error(`#${n} 解析失敗:${r.error}`)
   return r.value
 }
+const file = (n: number) => fs.readFileSync(path.join(HERE, 'docs', `issue-${n}.cmn-Hant.txt`), 'utf8')
+const parse = (text: string): ParsedItem => {
+  const r = parseClipboard(text)
+  if (r.isErr()) throw new Error(String(r.error))
+  return r.value
+}
 const unknownOf = (item: ParsedItem): string[] => item.unknownModifiers.map(u => u.text)
 const valuesOf = (item: ParsedItem, ref: string): number[] =>
   item.statsByType.filter(s => s.stat.ref === ref).flatMap(s => s.sources.map(x => x.contributes?.value ?? (x.stat.roll?.value as number)))
@@ -24,6 +30,14 @@ const requestOf = (item: ParsedItem, presetId?: string) => {
   const { presets, active } = createPresets(item, opts)
   const preset = presets.find(p => p.id === (presetId ?? active))!
   return createTradeRequest(preset as any, item) as any
+}
+/** 勾起全部詞綴 → 送出的 id → 值 */
+const valuesSent = (item: ParsedItem): Record<string, unknown> => {
+  const { presets, active } = createPresets(item, opts)
+  const preset = presets.find(p => p.id === active)! as any
+  for (const s of preset.stats) s.disabled = false
+  const q = createTradeRequest(preset, item) as any
+  return Object.fromEntries(q.query.stats.flatMap((g: any) => g.filters).map((f: any) => [f.id, f.value]))
 }
 
 beforeAll(async () => {
@@ -134,14 +148,6 @@ describe('PoE2 GitHub issue #161–#170', () => {
 })
 
 describe('PoE2 GitHub issue #171:交易站以正數記錄的「減少」詞綴(規則 P27)', () => {
-  /** 勾起全部詞綴 → 送出的 id → 值 */
-  const valuesSent = (item: ParsedItem): Record<string, unknown> => {
-    const { presets, active } = createPresets(item, opts)
-    const preset = presets.find(p => p.id === active)! as any
-    for (const s of preset.stats) s.disabled = false
-    const q = createTradeRequest(preset, item) as any
-    return Object.fromEntries(q.query.stats.flatMap((g: any) => g.filters).map((f: any) => [f.id, f.value]))
-  }
   // 失敗代表:規則 P24 補負號後沒標 inverted,冰緩 / 感電送 max: -44 之類的負數,交易站一定 0 筆(v0.8.1–v0.8.3)
   it('銅鬚:減少冰緩 / 點燃 / 感電都送正的下限', () => {
     const item = read(171)
@@ -178,5 +184,176 @@ describe('PoE2 GitHub issue #172', () => {
     const req = JSON.stringify(requestOf(item))
     expect(req).toContain('explicit.stat_2422708892')
     expect(req).toContain('33255')
+  })
+})
+
+describe('PoE2 GitHub issue #176–#182', () => {
+  type Range = { min?: number, max?: number }
+  // 失敗代表:#172 的修正(規則 P28 + 空括號)退化;這件是國際服、沒有說明文字尾段的版本
+  it('#176 從無到有(國際服):送選項 33255', () => {
+    const item = read(176)
+    expect(unknownOf(item)).toEqual([])
+    const req = JSON.stringify(requestOf(item))
+    expect(req).toContain('explicit.stat_2422708892')
+    expect(req).toContain('33255')
+  })
+
+  // 使用者 2026-12-23 裁定:物品等級條件直接用查價物品的等級(上游長杖 / 法杖封頂 81、聖物 80、其他 82)
+  it.each([
+    ['長杖 82(原本變 81)', (s: string) => s, 82],
+    ['長杖 84', (s: string) => s.replace('物品等級: 82', '物品等級: 84'), 84],
+    ['長杖 40(低等照舊)', (s: string) => s.replace('物品等級: 82', '物品等級: 40'), 40]
+  ])('#177 神化長杖:物品等級條件 = 物品的等級 — %s', (_name, change, level) => {
+    const item = parse(change(file(177)))
+    expect(item.itemLevel).toBe(level)
+    const { presets } = createPresets(item, opts)
+    const withLevel = presets.filter(p => p.filters.itemLevel)
+    expect(withLevel.length).toBeGreaterThan(0)
+    for (const p of withLevel) {
+      expect(p.filters.itemLevel!.value).toBe(level)
+      p.filters.itemLevel!.disabled = false
+      expect(JSON.stringify(createTradeRequest(p as any, item))).toContain(`"ilvl":{"min":${level}}`)
+    }
+  })
+
+  // 失敗代表:碑牌另一種實機寫法(GGPK 與台服交易站都沒有)認不得
+  it('#178 探險碑牌:「增加 32(30-40)% 地圖中找到的換界石數量」', () => {
+    const item = read(178)
+    expect(unknownOf(item)).toEqual([])
+    expect(valuesOf(item, '#% increased Quantity of Waystones found in Map')).toEqual([32])
+    expect((valuesSent(item)['explicit.stat_2777224821'] as Range).min).toBeGreaterThan(20)
+  })
+
+  // 失敗代表:獵首附魔印的是怪物詞綴名,資料只有帶 # 的句子;或怪物詞綴編號送成「≥ 編號」查到別的詞綴
+  it('#179 獵首:「偷取<怪物詞綴>時…」五種附魔都認得,編號唯一的送 min = max', () => {
+    const item = read(179)
+    expect(unknownOf(item)).toEqual([])
+    // 迷霧之體在遊戲裡有兩個編號(52、69)→ 只送 id,不帶編號
+    expect('enchant.stat_507999380' in valuesSent(item)).toBe(true)
+    expect(valuesSent(item)['enchant.stat_507999380']).toEqual({ min: undefined, max: undefined })
+    // 篩選列照物品上的寫法顯示,不是「偷取#時」
+    expect(createPresets(item, opts).presets[0].stats.map(s => s.text)).toContain('偷取迷霧之體時，改為獲得一條隨機符文詞綴，持續20秒')
+    const line = '偷取迷霧之體時，改為獲得一條隨機符文詞綴，持續20秒'
+    for (const [text, id, n] of [
+      ['偷取噬魂者時，改為獲得一條隨機符文詞綴，持續20秒', 'enchant.stat_507999380', 65],
+      ['偷取額外火焰傷害時，改為獲得一條隨機的稀有怪物詞綴，持續20秒', 'enchant.stat_1030618737', 1],
+      ['偷取防止恢復超過50%時，改為獲得一條隨機的深淵詞綴，持續20秒', 'enchant.stat_3139889462', 45],
+      ['偷取火痕時，改為獲得一個隨機神殿增益，持續20秒', 'enchant.stat_1263439668', 29],
+      ['在偷取強化易爆燃彈時，會改為被一個隨機的阿茲莫里魂靈附身，持續20秒', 'enchant.stat_4029996157', 73]
+    ] as const) {
+      const other = parse(file(179).replace(line, text))
+      expect(unknownOf(other), text).toEqual([])
+      expect(valuesSent(other)[id], text).toEqual({ min: n, max: n })
+    }
+  })
+
+  // 失敗代表:點燃「效果 → 幅度」的另一種實機寫法認不得,或減少送成負值(規則 P27)
+  it('#180 銅鬚:「減少39%你身上的點燃幅度」送正的下限;「增加」與舊寫法同值', () => {
+    const item = read(180)
+    expect(unknownOf(item)).toEqual([])
+    const v = valuesSent(item)['explicit.stat_1269971728'] as Range
+    expect(v.min).toBeGreaterThan(30); expect(v.max).toBeUndefined()
+    // 反方向與舊寫法送出的值相同(都是負的)
+    const worse = (word: string) => {
+      const other = parse(file(180).replace('減少39(50-35)%你身上的點燃幅度', `增加39(35-50)%你身上的點燃${word}`))
+      expect(unknownOf(other)).toEqual([])
+      return valuesSent(other)['explicit.stat_1269971728'] as Range
+    }
+    expect(worse('幅度')).toEqual(worse('效果'))
+    expect(worse('幅度').min).toBeLessThan(0)
+  })
+
+  // 失敗代表:「稀有和傳奇敵人」寫法認不得;減少讀成正值;範圍內天賦組合句沒跟上(規則 P23)
+  it('#182 普洛斯彼羅之幣:「擊中對稀有和傳奇敵人增加20%傷害」', () => {
+    const ref = '#% increased Damage with Hits against Rare and Unique Enemies'
+    const line = '擊中對稀有和傳奇敵人增加20(15-25)%傷害'
+    const item = read(182)
+    expect(unknownOf(item)).toEqual([])
+    expect(valuesOf(item, ref)).toEqual([20])
+    expect((valuesSent(item)['explicit.stat_1852872083'] as Range).min).toBeGreaterThan(10)
+    const less = parse(file(182).replace(line, '擊中對稀有和傳奇敵人減少20%傷害'))
+    expect(unknownOf(less)).toEqual([])
+    expect(valuesOf(less, ref)).toEqual([-20])
+    const jewel = parse(['物品種類: 珠寶', '稀有度: 稀有', '測試 之心', '時迭藍寶石', '--------', '物品等級: 80', '--------',
+      '{ 前綴 "測試" }', '範圍內小型天賦也會賦予 擊中對稀有和傳奇敵人增加5%傷害'].join('\r\n'))
+    expect(unknownOf(jewel)).toEqual([])
+    expect(valuesSent(jewel)).toHaveProperty('explicit.stat_147764878')
+  })
+})
+
+describe('PoE2 GitHub issue #184–#201(1.0.1.1)', () => {
+  // 失敗代表:轉換元素的符文嵌入後,遊戲印的是另一句「由阿德爾的熱情所鍛造」(GGPK clientstrings2 EnhancementTextOverride)
+  it('#184 蒼涼十字弓:「由阿德爾的 X 所鍛造」四種都認成那顆符文的詞綴', () => {
+    const line = '由阿德爾的熱情所鍛造'
+    for (const [text, id, rune] of [
+      [line, 'rune.stat_602344904', 'Passion of Aldur'], ['由阿德爾的吐息所鍛造', 'rune.stat_2390027291', 'Breath of Aldur'],
+      ['由阿德爾的聖怒所鍛造', 'rune.stat_1433896639', 'Ire of Aldur'], ['由阿德爾的背叛所鍛造', 'rune.stat_1624833382', 'Betrayal of Aldur']
+    ] as const) {
+      const item = parse(file(184).replace(line, text))
+      expect(unknownOf(item), text).toEqual([])
+      expect(valuesSent(item), text).toHaveProperty([id])
+      expect(item.augmentSockets?.augments.map(a => a?.refName), text).toContain(rune)
+    }
+  })
+
+  // 失敗代表:1.0.1.1 換句 / 換譯名後的實機寫法認不得
+  it.each([
+    [186, 'explicit.stat_'], [187, 'implicit.stat_'], [188, 'explicit.stat_'], [189, 'explicit.stat_'],
+    [190, 'explicit.stat_'], [191, 'explicit.stat_159726667'], [192, 'explicit.stat_'], [196, 'explicit.stat_159726667'], [199, 'explicit.stat_159726667'],
+    [200, 'explicit.stat_678416802'] // 回報的剪貼簿被截短:物品文字到固定技能為止是實機,那條詞綴取自回報標題
+  ])('#%i:沒有未解析詞綴、勾起來送得出去', (n, id) => {
+    const item = read(n)
+    expect(unknownOf(item)).toEqual([])
+    expect(Object.keys(valuesSent(item)).filter(k => k.startsWith(id))).not.toEqual([])
+  })
+
+  // 失敗代表:一顆符文兩條效果、其中一條是負值時,插槽被當成空的
+  it('#200 徵兆權杖:「盟友-20%全元素抗性 + 20%額外隨機元素傷害」認出是同一顆符文', () => {
+    expect(read(200).augmentSockets?.augments.map(a => a?.refName)).toEqual(['Idol of the Sycophant'])
+  })
+
+  it('#198 穩健印記:汙染附魔「全部技能等級」認得、送得出去,條件列照物品上的現行寫法顯示', () => {
+    const item = read(198)
+    expect(unknownOf(item)).toEqual([])
+    expect(valuesSent(item)).toMatchObject({ 'enchant.stat_4283407333': { min: 1 } })
+    const { presets, active } = createPresets(item, opts)
+    const row = (presets.find(p => p.id === active)! as any).stats.find((s: any) => s.tradeId?.includes('enchant.stat_4283407333'))
+    expect(row.text).toBe('全部技能等級#')
+  })
+
+  it('#186 蒼白君主的號令:三條親和各送自己的等階與名稱', () => {
+    const sent = (n: number) => Object.keys(valuesSent(read(n))).filter(k => k.includes('|')).length
+    expect([sent(186), sent(190), sent(192)]).toEqual([3, 3, 2])
+  })
+
+  it.each([193, 194, 195, 197, 201])('#%i 破門者:認得出傳奇與底材', n => {
+    const item = read(n)
+    expect(unknownOf(item)).toEqual([])
+    expect(requestOf(item).query).toMatchObject({ name: 'Gatecrasher', type: 'Sturdy Crossbow' })
+  })
+
+  // 失敗代表:交易站要有人掛才會列出新傳奇,在那之前整件「無法解析」(規則 P31)
+  it('交易站還沒列出的傳奇:名稱在 GGPK 名稱表、底材認得 → 照樣查得出去;名稱或底材不明的照舊認不得', () => {
+    const as = (name: string, base = '堅固十字弓') => parseClipboard(file(193).replace('破門者', name).replace('堅固十字弓', base))
+    const item = as('疾襲之鋒')._unsafeUnwrap()
+    expect(item.info).toMatchObject({ name: '疾襲之鋒', refName: 'Broadstroke', namespace: 'UNIQUE', unique: { base: 'Sturdy Crossbow' } })
+    expect(item.category).toBe('Crossbow')
+    expect(requestOf(item).query).toMatchObject({ name: 'Broadstroke', type: 'Sturdy Crossbow' })
+    expect(as('不存在的傳奇')._unsafeUnwrapErr()).toBe('item.unknown')
+    expect(as('疾襲之鋒', '不存在的底材')._unsafeUnwrapErr()).toBe('item.unknown')
+  })
+
+  // 失敗代表:交易站還沒列出這個傳奇的符鍛 / 符煉版本時,靜默查成普通底材的價格
+  it.each([
+    ['羽毛便帽', 'Plumed Cap'], ['符煉羽毛便帽', 'Runemastered Plumed Cap'], ['符鍛羽毛便帽', 'Runeforged Plumed Cap']
+  ])('已知傳奇配 %s:查詢送物品身上的底材 %s', (zh, base) => {
+    const item = parse(`物品種類: 頭部\n稀有度: 傳奇\n極地之嗥\n${zh}\n--------\n物品等級: 80\n`)
+    expect(item.category).toBe('Helmet')
+    expect(requestOf(item).query).toMatchObject({ name: "Alpha's Howl", type: base })
+  })
+  // 失敗代表:繁中同名的另一件傳奇(手套 Death Articulated)被拿來配法器底材
+  it('繁中同名的兩件傳奇「死亡之聲」:依物品底材的種類挑', () => {
+    const item = parse('物品種類: 法器\n稀有度: 傳奇\n死亡之聲\n符鍛枝條法器\n--------\n物品等級: 80\n')
+    expect(requestOf(item).query).toMatchObject({ name: 'Deathrattle', type: 'Runeforged Twig Focus' })
   })
 })

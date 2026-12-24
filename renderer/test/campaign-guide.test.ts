@@ -5,10 +5,11 @@ import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { AppConfig, _roundTripForTest, hostConfigOf } from '../src/web/Config'
 import { defaultGuideConfig, normGuideConfig } from '../src/web/overlay/guide-config'
-import { guideActivePlan, guidePlan, guidePlans, guidePlanStage, guideProgress, guideStageBanner, isPoe2Guide, setGuideActivePlan, setGuideProgress } from '../src/web/overlay/guide-state'
-import { guideAction, guideArea, guideBlock, guideData, guideGemPlan, guideJumpAct, guideJumpStep, guideLevel, guideNextStop, guideOffRoute, guidePointer, guideSteps } from '../src/web/overlay/guide-state'
+import { guideActivePlan, guidePlan, guidePlans, guidePlanStage, guideProgress, guideStageBanner, isPoe2Guide, localizeGuide, setGuideActivePlan, setGuideProgress } from '../src/web/overlay/guide-state'
+import { guideAction, guideArea, guideCharacter, guideBlock, guideData, guideGemPlan, guideJumpAct, guideJumpStep, guideLevel, guideNextStop, guideOffRoute, guidePointer, guideSteps } from '../src/web/overlay/guide-state'
 import { isTabVisible, resolveSettingsTab, SETTINGS_TABS } from '../src/web/settings/settings-tabs'
-import { actName, areaLevel, levelTone, routeArea, stepParts, stepText, type GuideData } from '../../core/src/campaign/guide'
+import { actName, areaLevel, levelTone, routeArea, stepList, stepParts, stepText, type GuideData, type GuideTodo } from '../../core/src/campaign/guide'
+import { todoParts } from '../../core/src/campaign/todo'
 import { decodePlan, encodePlan, emptyPlan, planGame } from '../../core/src/campaign/plan'
 import { filterGems, pickerGems } from '../src/web/settings/gem-picker'
 import { hotkeyTable } from '../src/web/settings/hotkey-table'
@@ -102,13 +103,12 @@ describe('進度狀態(真資料)', () => {
     expect(guidePointer.value).toBe(second)
     expect(guideOffRoute.value).toBeNull()
   })
-  it('S4 新角色:進入絕望岩灘 → 回第 1 步、自動判斷的職業清掉;下一站跟著進度', () => {
+  it('S4 換成另一個角色:進度、等級一起換,自動判斷的職業清掉;下一站跟著進度', () => {
     const c = AppConfig()
     guideJumpAct(3)
     c.campaignGuide.cls = 'Witch'
     c.campaignGuide.charName = 'Old'
-    guideArea('1_1_1')
-    expect(c.campaignGuide.step).toBeNull()
+    guideCharacter({ name: null, cls: null, level: 1, step: { act: 1, i: 0 } }, true)
     expect(guidePointer.value).toBe(0)
     expect(c.campaignGuide.cls).toBeNull()
     expect(c.campaignGuide.charName).toBeNull()
@@ -116,7 +116,7 @@ describe('進度狀態(真資料)', () => {
     // 手動選的職業(關掉自動判斷)不清
     c.campaignGuide.clsAuto = false
     c.campaignGuide.cls = 'Ranger'
-    guideArea('1_1_1')
+    guideCharacter({ name: null, cls: null, level: 1, step: { act: 1, i: 0 } }, true)
     expect(c.campaignGuide.cls).toBe('Ranger')
     c.campaignGuide.clsAuto = true
   })
@@ -133,7 +133,7 @@ describe('進度狀態(真資料)', () => {
     await nextTick()
     expect(guidePlanStage.value).toEqual({ cur: 0, next: 1 })
     expect(guideGemPlan.value).not.toBeNull()
-    guideArea('1_1_1') // 新角色:等級回 1、提示記錄清掉
+    guideCharacter({ name: null, cls: null, level: 1, step: null }, true) // 新角色:等級回 1、提示記錄清掉
     await nextTick()
     expect(c.campaignGuide.charLevel).toBe(1)
     guideLevel({ name: 'Me', cls: 'Witch', level: 4 })
@@ -181,8 +181,7 @@ describe('接線與字串', () => {
   it('W1 App.vue:小卡、區域 / 升級 / 熱鍵事件', () => {
     const app = read('renderer/src/web/App.vue')
     expect(app).toMatch(/<guide-card v-if="isOverlay"/)
-    expect(app).toContain('guideArea(')
-    expect(app).toContain('Host.onGameLevel(guideLevel)')
+    expect(app).toContain('Host.onGuideLog(guideLogEvent)')
     expect(app).toContain('Host.onGuideAction(guideAction)')
     const card = read('renderer/src/web/overlay/GuideCard.vue')
     expect(card).toContain('overlayLayers.guide')
@@ -254,7 +253,29 @@ describe('劇情指南與迷你地圖(2026-12-09)', () => {
     expect(card).toContain('config.campaignGuide.miniMap')
     expect(card).toContain('filterReward(')
     // 地圖只讀本機資料檔,不上網
-    expect(read('renderer/src/web/overlay/guide-state.ts')).toContain("'./data/poe1/campaign/maps/pins.json'")
+    expect(read('renderer/src/web/overlay/guide-state.ts')).toContain('`./data/${game}/campaign/maps/pins.json`')
+    // PoE2(2026-12-23):劇情指南也是第一個子分頁
+    expect(tab).toMatch(/\['map', 'card', 'plan'\]/)
+  })
+  it('G4 地圖跟著目前路線的遊戲;底圖各讀各的資料夾;PoE2 的名稱取自畫面用的路線資料(簡中換字後也跟著換)', async () => {
+    const { campaignMaps, loadCampaignMaps, mapImageUrl } = await import('../src/web/overlay/guide-state')
+    const realFetch = globalThis.fetch
+    const c = AppConfig(); const before = { game: c.game, data: guideData.value }
+    const load = (g: string) => JSON.parse(read(`data/${g}/campaign/guide.json`)) as GuideData
+    globalThis.fetch = (async (u: string) => ({ ok: true, json: async () => JSON.parse(read(u.replace('./', ''))) })) as unknown as typeof fetch
+    try {
+      const g2 = load('poe2')
+      c.game = 'poe2'; guideData.value = g2
+      expect(await loadCampaignMaps()).toBe(true)
+      const name = () => campaignMaps.value!.acts[1].pins.find(p => p.id === 'G1_2')!.name.zh
+      const url = () => mapImageUrl(campaignMaps.value!.acts[1].img)
+      expect([url(), name()]).toEqual(['./data/poe2/campaign/maps/act1.webp', '皆伐'])
+      guideData.value = localizeGuide(g2, { 皆伐: '换字' })
+      expect(name()).toBe('换字')
+      c.game = 'poe1'; guideData.value = load('poe1')
+      await loadCampaignMaps()
+      expect(url()).toBe('./data/poe1/campaign/maps/act1.webp')
+    } finally { globalThis.fetch = realFetch; c.game = before.game; guideData.value = before.data }
   })
   it('G3 兩語 ppz.guide.map / reward_kind 鍵相同', () => {
     const zh = JSON.parse(read('renderer/src/i18n/cmn-Hant.json')).ppz.guide
@@ -286,12 +307,21 @@ describe('PoE2 路線(真資料 data/poe2/campaign/guide.json)', () => {
     for (const a of d2.acts) {
       for (const s of a.steps) {
         expect(d2.areas[s.area]?.zh, s.area).toBeTruthy()
-        // 1.0 新章節(第 5、6 章)還沒有攻略:只列區域,每區一步空白步驟(使用者 2026-12-11 裁定)
-        if (a.act >= 5) expect(stepText(d2, s, 'cmn-Hant')).toBe('')
-        else expect(stepText(d2, s, 'cmn-Hant').length).toBeGreaterThan(1)
+        // 第 5、6 章 2026-12-23 補上攻略(原本留空)
+        expect(stepText(d2, s, 'cmn-Hant').length, s.area).toBeGreaterThan(1)
         expect(stepText(d2, s, 'en')).toBe(stepText(d2, s, 'cmn-Hant'))
       }
     }
+    // 第 5、6 章的永久獎勵都在支線上,漏了要回頭拿 → 一定要列出來
+    const late = d2.acts.filter(a => a.act >= 5).flatMap(a => a.steps.map(s => stepText(d2, s, 'cmn-Hant')))
+    expect(late.filter(t => /2 點武器套裝天賦點/.test(t))).toHaveLength(4)
+    expect(late.some(t => t.includes('精魂 +40')) && late.some(t => t.includes('最大生命 +5%'))).toBe(true)
+    // 城鎮不放進路線:中途回城時小卡會跳回那一塊
+    expect(d2.acts.flatMap(a => a.steps).some(s => d2.towns!.includes(s.area))).toBe(false)
+    expect(d2.classes).toMatchObject({ Duelist: { zh: '決鬥者' }, Shadow: { zh: '暗影刺客' } })
+    // PoE1 3.30 新寶石:任務獎勵裡有,寶石計畫也要選得到
+    expect(d1.gems!['Gems/SkillGemArcaneLink']).toMatchObject({ zh: '連結：秘能', lv: 34, attr: 'int' })
+    expect(d1.quests.a4q2.vendor!.a4q2['Gems/SkillGemArcaneLink'].cls).toEqual(['Marauder', 'Duelist', 'Templar'])
     expect(d2.areas.G2_1.zh).toBe('瓦斯提里郊區')
     expect(d2.areas.G4_3_2.zh).toBe('吟謠洞窟')
     expect(d2.startArea).toBe('G1_1')
@@ -323,8 +353,67 @@ describe('PoE2 路線(真資料 data/poe2/campaign/guide.json)', () => {
     const ruby = all.find(s => stepText(d2, s, 'cmn-Hant').includes('紅寶石'))!
     expect(stepParts(d2, ruby, 'cmn-Hant').some(x => x.k && x.text.includes('紅寶石'))).toBe(false)
     const card = read('renderer/src/web/overlay/GuideCard.vue')
-    for (const k of ['passive', 'spirit', 'gem']) expect(card).toContain(`.gd-text .k-${k}`)
+    for (const k of ['passive', 'spirit', 'gem']) expect(card).toContain(`.gd .k-${k}`)
     expect(read('renderer/src/web/settings/tabs/Guide.vue')).toContain('<label class="chk"><input v-model="g.colored"')
+  })
+
+  it('P5 要選一個 / 要找齊幾樣的用條列(route.txt 的 `*`),不寫成一句;簡中對照也有', () => {
+    const all = d2.acts.flatMap(a => a.steps)
+    const dict = JSON.parse(read('renderer/src/i18n/cmn-Hans.guide.poe2.json')) as Record<string, string>
+    expect(all.filter(s => s.list).length).toBeGreaterThanOrEqual(12)
+    for (const s of all) {
+      const text = stepText(d2, s, 'cmn-Hant')
+      const list = stepList(d2, s, 'cmn-Hant').map(l => l.map(x => x.text).join(''))
+      // 「…：」結尾 = 底下一定有條列;有條列的那一步一定以「：」帶出來
+      expect(text.endsWith('：'), text).toBe(list.length > 0)
+      expect(text, text).not.toMatch(/選一：.|(?:確認|需要|找齊)[^：。]*：.*、/)
+      if (!list.length) continue
+      expect(list.length, text).toBeGreaterThan(1)
+      for (const x of [s.t, ...s.list!.map(l => l.t)]) if (x !== '{0}') expect(dict[x], x).toBeTruthy()
+    }
+    const spirit = all.find(s => s.list?.some(l => l.p.some(p => p.k === 'spirit')))!
+    expect(stepList(d2, spirit, 'cmn-Hant').flat().find(x => x.k === 'spirit')?.text).toBe('精魂 +40')
+  })
+
+  it('P6 簡易版的待辦:獎勵(「：」後面)帶種類才會上色;沒有冒號的不能藏獎勵;簡中換字後照樣切得開', () => {
+    const dict = JSON.parse(read('renderer/src/i18n/cmn-Hans.guide.poe2.json')) as Record<string, string>
+    const steps = d2.acts.flatMap(a => a.steps.map((step, i) => ({ act: a.act, i, step })))
+    const parts = (text: GuideTodo) => todoParts(d2, steps, { key: '', idx: 0, text, d: [] }, 'cmn-Hant')
+    const todos = steps.flatMap(s => s.step.todo ?? [])
+    for (const x of todos) {
+      expect(parts(x).map(p => p.text).join('')).toBe(x.zh)
+      expect(x.zh!.includes('：'), x.zh!).toBe(x.r != null)
+      if (!x.r) expect(x.zh).not.toMatch(/天賦點|精魂|技能寶石|輔助寶石|抗性 \+|最大(生命|魔力)/)
+      if (x.k === 'perm') expect(x.r, x.zh!).toBeTruthy()
+      if (x.r && dict[x.zh!]) expect(parts({ ...x, zh: dict[x.zh!], en: dict[x.zh!] })[1].text.length, x.zh!).toBeGreaterThan(0)
+    }
+    // 輔助寶石都寫等級(2026-12-23 使用者要求),等級 = GGPK 1.0.0.5「Uncut Support Gem (Level N)」掉落等級對該區等級
+    for (const x of todos) expect(x.zh).not.toMatch(/(?<!\d 等)(技能|輔助)寶石/)
+    const supportLevel = (lv: number) => [1, 16, 33, 45, 55].filter(n => lv >= n).length
+    let seen = 0
+    for (const s of steps) {
+      for (const text of [stepText(d2, s.step, 'cmn-Hant'), ...(s.step.todo ?? []).map(x => x.zh!)]) {
+        for (const m of text.matchAll(/(?:(\d) 等)?輔助寶石/g)) {
+          expect(Number(m[1]), text).toBe(supportLevel(areaLevel(d2, s.step.area)!.lv))
+          seen++
+        }
+      }
+    }
+    expect(seen).toBe(14)
+    // 簡中:步驟句的鍵是「…{0}…」樣板 + 參數各一條,寫整句對不到
+    for (const { step } of steps) {
+      for (const line of [step, ...(step.list ?? [])]) {
+        if (!line.p.some(x => x.k === 'gem')) continue
+        for (const key of [line.t, ...line.p.map(x => x.zh!)]) expect(dict[key], key).toBeTruthy()
+      }
+      for (const x of step.todo ?? []) if (x.r === 'gem') expect(dict[x.zh!], x.zh!).toBeTruthy()
+    }
+    const kindOf = (zh: string) => parts(todos.find(x => x.zh === zh)!)[1]
+    expect(kindOf('鴉鈴：2 點天賦點')).toEqual({ text: '2 點天賦點', k: 'passive' })
+    expect(kindOf('迷霧之王：精魂 +30')).toEqual({ text: '精魂 +30', k: 'spirit' })
+    expect(kindOf('豺狼首領：5 等技能寶石')).toEqual({ text: '5 等技能寶石', k: 'gem' })
+    expect(kindOf('處刑官，回家領獎：5 等技能寶石')).toEqual({ text: '5 等技能寶石', k: 'gem' })
+    expect(kindOf('寒冰女巫：冰冷抗性 +10%')).toEqual({ text: '冰冷抗性 +10%', k: 'item' })
   })
 
   it('P2 進度:跟著區域走、同名區域併成一個、回城鎮不標「不在路線上」、起點 = 新角色;進度與 PoE1 分開', () => {
@@ -351,9 +440,6 @@ describe('PoE2 路線(真資料 data/poe2/campaign/guide.json)', () => {
     guideJumpAct(2)
     guideArea('G2_3a')
     expect(guideBlock.value[0].step.area).toBe('G2_3')
-    guideArea('G1_1')
-    expect(c.campaignGuide.poe2Step).toBeNull()
-    expect(guidePointer.value).toBe(0)
     setGuideProgress({ act: 5, i: 0 })
     expect(guideBlock.value[0].step.area).toBe('G5_1') // 1.0 第五章(原本是間章)
     c.game = 'poe1'
@@ -366,12 +452,12 @@ describe('PoE2 路線(真資料 data/poe2/campaign/guide.json)', () => {
     const card = read('renderer/src/web/overlay/GuideCard.vue')
     expect(card).toContain('actText(act)')
     expect(card).toContain('data-warn')
-    expect(card).toContain('v-if="!poe2" class="gd-foot"')
+    expect(card).toContain('v-if="!poe2 && !simple" class="gd-foot"')
     const tab = read('renderer/src/web/settings/tabs/Guide.vue')
-    expect(tab).toContain('setGuideProgress(null)')
+    expect(tab).toContain('resetGuide()')
     expect(tab).toContain("source_poe2")
     // 2026-12-11:PoE2 子分頁只列小卡外觀 / 流派計畫
-    expect(tab).toMatch(/poe2\.value \? \['card', 'plan'\] as const/)
+    expect(tab).toMatch(/poe2\.value \? \['map', 'card', 'plan'\] as const/)
     // PoE2 預覽跟著目前進度(2026-12-07 使用者要求),不是固定範例
     expect(tab).toMatch(/const sample2 = computed\(\(\) => \{[\s\S]*?guideBlock\.value[\s\S]*?guideNextStop\.value/)
     const state = read('renderer/src/web/overlay/guide-state.ts')
@@ -392,7 +478,8 @@ describe('PoE2 路線(真資料 data/poe2/campaign/guide.json)', () => {
     expect(areaLevel(d2, 'G2_3a')).toEqual(areaLevel(d2, 'G2_3'))
     expect(lv.G1_town).toEqual({ lv: 15 })
     expect(lv.G4_4_3).toEqual({ lv: 52 }) // 祖靈的試煉:試算表沒有建議等級
-    expect(areaLevel(d1, '1_1_1')).toBeNull() // PoE1 沒有資料
+    expect(areaLevel(d1, '1_1_2')).toEqual({ lv: 2 }) // 2026-12-23 起 PoE1 有區域等級(GGPK),沒有建議 / 最低等級
+    expect(areaLevel(d1, '1_1_town')).toBeNull()
     // 角色等級對建議 / 最低
     expect(levelTone(lv.G1_8, null)).toBe('ok')
     expect(levelTone(lv.G1_8, 5)).toBe('low') // 最低 6
@@ -415,7 +502,7 @@ describe('PoE2 路線(真資料 data/poe2/campaign/guide.json)', () => {
     expect(d2.gems['Gems/SkillGemIceNova']).toMatchObject({ en: 'Ice Nova', zh: '冰霜新星', attr: 'int' })
     expect(gems.filter(([, g]) => g.support).length).toBeGreaterThan(400)
     expect(gems.some(([k]) => /PlayerDefault/.test(k))).toBe(false)
-    expect(Object.keys(d2.classes)).toEqual(['Warrior', 'Ranger', 'Huntress', 'Mercenary', 'Sorceress', 'Witch', 'Monk', 'Druid'])
+    expect(Object.keys(d2.classes)).toEqual(['Warrior', 'Ranger', 'Huntress', 'Mercenary', 'Sorceress', 'Witch', 'Monk', 'Druid', 'Duelist', 'Shadow'])
     // 寶石選單:搜得到中文名
     const pk = pickerGems(d2)
     expect(filterGems(pk.gems, { q: '冰霜新星', kind: 'skill', attr: 'all', taken: [] }, 'cmn-Hant').rows[0].key).toBe('Gems/SkillGemIceNova')
@@ -531,12 +618,12 @@ describe('地名懸停小視窗(2026-12-11,1 / 2 代)', () => {
     expect(peekPlace({ top: 1000 }, { left: 1500, right: 1800 }, { w: 300, h: 200 }, view).top).toBe(872)
     expect(peekPlace({ top: -20 }, { left: 1500, right: 1800 }, { w: 300, h: 200 }, view).top).toBe(8)
   })
-  it('H4 接線:步驟的區域參數與下一站加底線、只在可互動時掛小視窗;PoE1 一律載入地圖;兩語字串', () => {
+  it('H4 接線:步驟的區域參數與下一站加底線、只在可互動時掛小視窗;兩代一律載入地圖;兩語字串', () => {
     const card = read('renderer/src/web/overlay/GuideCard.vue')
     expect(card).toMatch(/'gd-place': x\.area/)
     expect(card).toMatch(/data-guide="next-place"/)
     expect(card).toMatch(/<area-peek v-if="peek && interactive"/)
-    expect(card).toMatch(/watch\(\(\) => active\.value && !poe2\.value, \(on\) => \{ if \(on\) void loadCampaignMaps\(\) \}/)
+    expect(card).toMatch(/watch\(\(\) => active\.value && config\.game, \(on\) => \{ if \(on\) void loadCampaignMaps\(\) \}/)
     const peek = read('renderer/src/web/overlay/AreaPeek.vue')
     expect(peek).toMatch(/pointer-events: none/)
     for (const f of ['cmn-Hant', 'en', 'cmn-Hans']) {

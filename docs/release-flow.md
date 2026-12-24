@@ -2,10 +2,15 @@
 
 自動更新由 `main/src/AppUpdater.ts`(electron-updater,GitHub provider;狀態機在 `updater-core.ts`)負責:
 啟動後檢查一次、之後每 2 小時(第 34 步,原本 16 小時;已下載 / 下載中 / `--no-updates` / 開發模式不重新檢查,失敗只記 log),讀 `https://github.com/Hsiung-Shao/exile-appraiser/releases/latest` 的 `latest.yml`。
-- **設定 `autoUpdate`(預設開,設定 › 啟動與更新)+ 安裝版**:檢查到新版就在背景下載 → 啟動與更新頁顯示「已下載 vX,結束程式時自動套用」
-  → 使用者**正常結束**程式(托盤「結束」、設定「結束程式」、`--quit`)時靜默執行安裝程式,下次啟動即新版;
+- **設定 `autoUpdate`(預設開,設定 › 啟動與更新)+ 安裝版**:檢查到新版就在背景下載 → 啟動與更新頁顯示「已下載 vX,下次開啟程式時自動更新」
+  → **下次開啟程式**時顯示「正在更新至 vX,請先不要關機」→ 靜默安裝 → 自動重新開啟;結束程式時**不安裝**
+  (2026-12-23 起;見下方「為什麼不在結束時安裝」);
   「立即重啟並更新」= `quitAndInstall(true, true)`(靜默安裝後自動啟動)。前提與取捨見 AppUpdater.ts 檔頭(2026-09-30 使用者裁定)。
 - **`autoUpdate` 關**:原本的手動流程(有新版 → 按下載 → 按「重新啟動並安裝」,顯示安裝程式畫面)。
+- **為什麼不在結束時安裝**(2026-12-23,使用者回報「捷徑指向的項目已變更或移至別處」):NSIS 先移走舊版再複製新版,結束程式後馬上關機
+  會停在中間,兩版都不在(依安裝流程推論,沒有取得該使用者的記錄)。記錄在 `userData/pending_update.json`(版號、已試次數,安裝前先寫):
+  同一版最多自動試 2 次、啟動後 30 秒內取回才裝、換遊戲的自我重新啟動(`--relaunched`)與 `--preview` 不裝。規則在 `main/src/startup-update.ts`。
+  ⚠ **從 v0.8.5 以前更新到第一個含此修正的版本,仍是舊程式在結束時安裝**。exe 不見時重裝安裝檔即可,設定在 `%APPDATA%\exile-appraiser` 不受影響。
 - portable 只顯示 Releases 連結(`not-supported`)。`--no-updates` 關閉檢查。
 
 > ⚠ 發版與 `git push` 都是對外動作:**使用者明確說「發」才做**。版號、changelog、打包可以先備好。
@@ -35,7 +40,7 @@
    ```
    - 不要用 `--prerelease` / `--draft`:electron-updater 的 GitHub provider 預設只看正式 Release。
    - 四個檔缺一不可:少了 `latest.yml` 客戶端永遠看不到新版;少了 `.blockmap` 只是退回完整下載。
-6. 發完用舊版安裝檔驗一次:關於頁顯示「已下載 vX,結束程式時自動套用」→ 托盤「結束」→ 再啟動應為新版
+6. 發完用舊版安裝檔驗一次:啟動與更新頁顯示「已下載 vX,下次開啟程式時自動更新」→ 托盤「結束」→ 再啟動會提示正在更新、關閉約一分鐘後自動開啟新版(從 v0.8.5 以前更新則是結束時就安裝)
    (右下角啟動提示第一行為「已更新至 vX,在背景執行中」)。
    ⚠ Release 建立後約 1 分鐘內,GitHub 的 `releases/latest` 可能仍回舊版(客戶端看到「沒有新版」),稍等再檢查。
 
@@ -95,6 +100,8 @@
 - **v0.8.3**(2026-12-19):符文 / 褻瀆辨識要有面板證據才顯示(標題、確認鈕或排列,`findRunePanel` / `PanelClassify.confirm`)、兩列時標題不再當成第一列、漏讀列換倍率補讀(`missedRuneRows`)、關面板立刻收徽章(`PANEL_GONE_RATIO`)、符文價格可換算成指定通貨(`runeshapePriceUnit`)、規則 P26 補 4 個 PoE2 物品。更新說明 `docs/release-notes/v0.8.3.md`。
 - **v0.8.4**(2026-12-20):PoE2 issue #171:規則 P27「減少 / 更少」類詞綴補 `trade.inverted`(22 條送負數、0 筆;v0.8.1 起的回歸)與好壞方向,交易站每一句反向檢查 id 與正負號(兩代);正則「含任一個」時數值條件也是任一成立(`AlgoEntry.followMode`)、瀏覽器設定頁與遊戲內視窗立即同步(`regex-state-changed`)、片段避讓屬性行;符文徽章收起後清基準;預覽端通貨圖示路徑。更新說明 `docs/release-notes/v0.8.4.md`。
 - **v0.8.5**(2026-12-21):符文徽章價格改走官方通貨交易所上 1 小時成交均價(沒有成交才 poe.ninja,`overlay/rune-price.ts`)、四個任務符文標「不可交易」、面板剛展開時讀漏 / 讀壞的列在畫面穩定後換倍率複查(`refineRuneRows` / `reportUnread`)、濾掉同高度碎字、自動定位框到標題;PoE2 issue #172(規則 P28 天賦名選項 6 個、空括號「()」容錯);手把熱鍵(`main/src/gamepad.ts` XInput + DS4 / DualSense 原生 HID + 設定 › 熱鍵 `GamepadCard.vue` + 介面操控 `web/gamepad-nav.ts`)、PoE2 符文選單(選了直接放進空插槽、儲存回饋、中文字串 `ppz.augment.*`)、物品縮圖替代圖(`ui/item-icon.ts`)。更新說明 `docs/release-notes/v0.8.5.md`。
+- **v0.9.0**(2026-12-23):章節助手待辦自動打勾(讀 Client.txt,`core/src/campaign/{todo,chars}.ts`)+ 每個角色各一份 + 簡易 / 縮成一行、PoE2 六章地圖用遊戲原本的世界地圖(`sync-campaign-maps-poe2.mjs`)、第 5、6 章流程與寶石等級、整件物品是否破裂(兩代)、掛單標詞綴條件數(#181);自動更新改在下次開啟時安裝、安裝中斷補裝、捷徑修復、設定檔備份、熱鍵補註冊、更新視窗不影響遊戲;PoE2 issue #178 #179 #180 #182、碑牌固定詞綴預設勾選、倉庫綢帶頁位置、褻瀆小數點、7 天走勢單位;含新功能,升 minor。#172 #176 在 v0.8.5 已修、#174 是截圖軟體撞複製鍵(熱鍵頁加說明)、#177 物品等級條件不再封頂(PoE2 長杖 / 法杖 81、其他 82,PoE1 86),兩代都直接用物品的等級(使用者裁定)。更新說明 `docs/release-notes/v0.9.0.md`。
+- **v0.9.1**(2026-12-24):PoE2 1.0.1.1(GGPK / 交易站 / 褻瀆階級表)、issue #184–#201、符文效果整張由 GGPK 重建 + 插槽辨識(規則 P37)、其他新規則 P30 / P31 / P34–P36、台服通貨交易所均價(`webtw.poecdn.com`)、條件列照物品上印的字顯示(兩代);#186–#192 #196 #199–#201 只補樣本測試
 - **v0.4.0**(2026-11-26):PoE1 倉庫價格偵測改成格子擬合(不再 OCR 子頁按鈕列,搜尋區域取代 OCR 區域)、設定 › 記錄「匯出記錄檔」與查價 / 倉庫診斷記錄、issue #75 #76 #77(史記 / 探險日誌地區等級照原值、寶石匠的稜鏡已儲存經驗、純才 3.30 單職業寫法(規則 34))、地圖不再送更多聖甲蟲、正則地圖數值區改輿圖掉落物;含新功能,升 minor。更新說明 `docs/release-notes/v0.4.0.md`。
 - **v0.3.7**(2026-11-14):PoE1 資料更新到 3.30 並改由本專案維護(`scripts/poe1-season/update.mjs`:詞綴新寫法 224 條、交易站失效 id 換新 128 / 移除 236、新詞綴 32、通貨改名 5、新通貨 23;舊寫法標 `superseded`)、查價顯示改用現行寫法、聯盟自動跟上新賽季(`pickLeagueOnLoad` + 查價時每小時重抓清單)。使用者指定版號 0.3.7。更新說明 `docs/release-notes/v0.3.7.md`。
 
@@ -191,8 +198,29 @@ Start-Process "$env:LOCALAPPDATA\Programs\ExileAppraiser\ExileAppraiser.exe" -Ar
   NSIS `StdUtils.ExecShellAsUser` 沒啟動任何行程,**待使用者在一般桌面親測**「立即重啟並更新」是否會自動重新開啟。
 - **2026-10-15 重測(v0.2.5 分支合併 main 後,A 0.0.90 / B 0.0.91)**:步驟 2–5 全過(下載檔 SHA256 = B、`--quit` → Auto install update on quit → 0.0.91、B 啟動 not-available);步驟 6 `--install-update` → quitAndInstall(silent, run after)→ 版本變 0.0.91,自動化 shell 下同樣沒有重新開啟(與上次相同);步驟 7 裝回 0.2.5、app-update.yml 指回 GitHub、config.json SHA256 不變。⚠ worktree 沒有自己的 node_modules → 腳本要在主 checkout 執行(electron-builder 路徑寫死 `<ROOT>/node_modules`)。
 
+### 安裝中斷的復原(2026-12-23)
+使用者回報「捷徑指向的項目 ExileAppraiser.exe 已變更或移至別處」:安裝程式先移走舊版再複製新版,中途關機兩版都沒有。防護分兩邊:
+
+| 層 | 做什麼 | 在哪 |
+|---|---|---|
+| 安裝程式 | 動手前檢查磁碟空間(暫存 1200 MB、安裝位置 700 MB),不夠就不裝、把舊版開回來 | `main/build/installer.nsh` |
+| 安裝程式 | 移走舊版前登記 HKCU `RunOnce`「下次登入再裝一次」,新版檔案齊全才刪;靜默更新時顯示小視窗 | 同上 |
+| 程式 | 更新改在下次開啟時安裝;空間不夠不關程式,右下角說明;所有使用者安裝(要管理員權限)不自動裝,只提醒 | `updater-core.ts`、`install-space.ts`、`AppUpdater.ts` |
+| 程式 | 啟動 10 秒後把桌面 / 開始功能表 / 工作列釘選中指向不存在檔案的本程式捷徑改指目前的 exe | `shortcut-repair.ts` |
+
+- 寫在安裝程式裡的部分,從舊版升級上來的那一次就有效(執行的是新版安裝檔)。
+- 使用者手動復原:重跑 `%LOCALAPPDATA%\exile-appraiser-updater\pending` 裡的安裝檔,或重新下載。
+- **只涵蓋「只為目前使用者安裝」**(預設);不同位置裝了兩份時只修指向不存在檔案的捷徑,不會合併。
+- 小視窗大小固定,每行最多約 16 個中文字(`main/test/installer-nsh.test.ts` 鎖住)。
+
+```bash
+npm run build
+node scripts/installer-guard-test.mjs     # 約 5 分鐘;另一個名稱(EaInstallTest)打包真安裝檔裝到暫存目錄,在兩個時間點強制中斷再補裝,最後自己解除安裝
+```
+可攜版:每次開啟解壓到自己的暫存目錄(`portable.unpackDirName: true`,執行中再點一次不會動到正在用的檔案),異常結束留下的殘留由 `portable-temp.ts` 在 30 分鐘後清掉。
+
 ### 單一實例控制參數(第二個行程轉交主行程,自己立刻結束;沒有主行程時什麼都不做)
-- `--quit`:主行程走與托盤「結束」相同的正常結束(exit code 0,會觸發結束時自動套用更新)。
+- `--quit`:主行程走與托盤「結束」相同的正常結束(exit code 0;2026-12-23 起不安裝更新,下次啟動才裝)。
 - `--install-update`:等同關於頁「立即重啟並更新」(只在 `downloaded` 時有作用)。
 
 ## 相關文件

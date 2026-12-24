@@ -129,7 +129,7 @@ export default defineComponent({
         .catch((e) => { console.error('[startup] getUpdaterInfo 失敗', e) })
     })
     onUnmounted(() => { unsubscribe?.() })
-    /** 安裝版 + main 已套用 autoUpdate:下載完成後「結束程式時自動套用」。 */
+    /** 安裝版 + main 已套用 autoUpdate:下載完成後「下次開啟程式時自動更新」。 */
     const autoApply = computed(() => info.value?.reason === 'unsigned-build' && info.value.autoUpdate !== false)
     const updateText = computed(() => {
       const i = info.value
@@ -151,7 +151,9 @@ export default defineComponent({
         case 'error':
           return i.errorKind === 'not-found'
             ? t('ppz.update.not_found')
-            : t('ppz.update.error', { error: (i.error ?? '').split('\n')[0] })
+            : i.errorKind === 'disk-space'
+              ? t('ppz.update.disk_space', { detail: i.error ?? '' })
+              : t('ppz.update.error', { error: (i.error ?? '').split('\n')[0] })
         default: return ''
       }
     })

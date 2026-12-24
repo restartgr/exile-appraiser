@@ -4,7 +4,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { filterReward, flattenGuide, questReward, REWARD_KINDS, type GuideData } from '../src/campaign/guide'
-import { actAreaOrder, areaBlocks, fitView, fullView, pinOfArea, pinOrder, type CampaignMaps } from '../src/campaign/map'
+import { actAreaOrder, areaBlocks, fitView, fullView, pinOfArea, pinOrder, poe2Maps, zoomOpt, type CampaignMaps, type Poe2MapData } from '../src/campaign/map'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const g = JSON.parse(fs.readFileSync(path.join(root, 'data/poe1/campaign/guide.json'), 'utf8')) as GuideData
@@ -52,6 +52,49 @@ describe('地圖資料', () => {
     const b = areaBlocks(steps, 1, '1_1_town')
     expect(b.length).toBeGreaterThan(1)
     for (const x of b) expect(x.steps.every(s => s.step.area === '1_1_town' && s.act === 1)).toBe(true)
+  })
+})
+
+describe('PoE2 章節地圖(2026-12-23)', () => {
+  const g2 = JSON.parse(fs.readFileSync(path.join(root, 'data/poe2/campaign/guide.json'), 'utf8')) as GuideData
+  const raw = JSON.parse(fs.readFileSync(path.join(root, 'data/poe2/campaign/maps/pins.json'), 'utf8')) as Poe2MapData
+  const m2 = poe2Maps(raw, g2)
+  const steps2 = flattenGuide(g2, { leagueStart: true, bandit: 'kill', library: false })
+  const acts = g2.acts.map(a => a.act)
+
+  it('S1 六章都有底圖,寬高比 = 面板;每章路線經過的區域都有節點(新賽季加了區域要補 map-pins.txt)', () => {
+    for (const act of acts) {
+      expect(actAreaOrder(steps2, act).filter(a => !pinOfArea(m2.acts[act], a)), `第 ${act} 章`).toEqual([])
+      const b = fs.readFileSync(path.join(root, 'data/poe2/campaign/maps', m2.acts[act].img))
+      // webp 有損格式(VP8)的寬高在第 26 位元組
+      expect(b.toString('latin1', 8, 15)).toBe('WEBPVP8')
+      expect((b.readUInt16LE(26) & 0x3fff) / (b.readUInt16LE(28) & 0x3fff)).toBeCloseTo(m2.panel.w / m2.panel.h, 2)
+    }
+  })
+  it('S2 每章有城鎮,同名的劇情前後版本是同一個節點', () => {
+    for (const act of acts) expect(m2.acts[act].pins.filter(p => p.town).map(p => p.id)).toEqual([`G${act}_town`])
+    for (const [a, b] of Object.entries(g2.areaAlias!)) {
+      const act = Number(/^G(\d+)/.exec(b)![1])
+      expect(pinOfArea(m2.acts[act], a)?.id).toBe(pinOfArea(m2.acts[act], b)!.id)
+    }
+  })
+  it('S3 節點在圖內、離邊有距離,而且兩兩不疊在一起', () => {
+    for (const act of acts) {
+      const { pins } = m2.acts[act]
+      for (const p of pins) {
+        expect(p.x > 30 && p.x < m2.panel.w - 30 && p.y > 30 && p.y < m2.panel.h - 30, p.id).toBe(true)
+        expect(pins.filter(q => q !== p && Math.hypot(p.x - q.x, p.y - q.y) < 40).map(q => q.id), p.id).toEqual([])
+      }
+    }
+  })
+  it('S4 名稱 / 頭目 / 傳送點取自路線資料;連線是遊戲資料的(皆伐—葛瑞爾林相連、河岸—皆伐隔著營地)', () => {
+    expect(pinOfArea(m2.acts[1], 'G1_2')).toMatchObject({ name: { zh: '皆伐' }, wp: true, boss: true })
+    const has = (a: string, b: string) => m2.acts[1].edges.some(e => e.includes(a) && e.includes(b))
+    expect([has('G1_2', 'G1_4'), has('G1_1', 'G1_2')]).toEqual([true, false])
+  })
+  it('S5 放大範圍依面板大小等比:PoE1 維持原值、PoE2 看到的比例相同', () => {
+    expect(zoomOpt(m, 'mini')).toEqual({ minW: 240, pad: 34 })
+    for (const k of ['full', 'zoom', 'mini', 'peek'] as const) expect(zoomOpt(m2, k).minW / m2.panel.w).toBeCloseTo(zoomOpt(m, k).minW / m.panel.w, 6)
   })
 })
 

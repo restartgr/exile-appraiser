@@ -10,10 +10,10 @@
  *   離線驗證用,見 `main/dev-app-update.yml.example` 與 `scripts/make-fake-update-feed.mjs`)。
  * - GitHub repo / Release 還不存在時檢查會 404:歸類成 `error`(errorKind `not-found`)**只寫 log,不彈對話框**。
  *
- * **自動下載、結束程式時自動套用(2026-09-30 使用者裁定,推翻原本 APT 的「永不自動下載」)。**
+ * **自動下載、下次開啟程式時自動套用(2026-09-30 使用者裁定自動下載;2026-12-23 套用時機由「結束時」改為「下次開啟時」)。**
  *
  * 設定 `autoUpdate`(預設開)+ 安裝版(nsis):檢查到新版就在背景下載(`autoDownload`),下載完成後
- * 使用者結束程式時靜默執行安裝程式(`autoInstallOnAppQuit`),下次啟動就是新版;關於頁另有「立即重啟並更新」。
+ * 下次開啟程式時顯示提示、靜默安裝並重新開啟(`startup-update.ts`:原因、次數上限與例外);關於頁另有「立即重啟並更新」。
  * `autoUpdate` 關 = 原本的手動流程(檢查到 → 按下載 → 按安裝)。portable / 非 Windows 維持 `not-supported`(只導去 Releases)。
  *
  * 前提與取捨:
@@ -22,18 +22,61 @@
  * - 就地更新不經瀏覽器下載,安裝檔沒有 Mark-of-the-Web,**不會跳 SmartScreen**(只有第一次從網頁下載的安裝檔會)。
  * - electron-updater 對 nsis 仍比對 `latest.yml` 的 **sha512**(下載檔在傳輸中被改會被擋);`app-update.yml` 沒有
  *   `publisherName`,所以不做 Authenticode 發行者比對。擋不住的仍是「發布來源本身被攻陷」。
- * - 安裝程式只在**正常結束**(托盤「結束」、設定「結束程式」、`--quit`,exit code 0)時執行;
- *   `app.exit()`(換遊戲的自我重新啟動)不觸發 quit 事件,所以不會半途套用。
+ * - 結束程式時**不安裝**(常常接著關機,安裝中斷會讓整個程式不見);換遊戲的自我重新啟動(`--relaunched`)也不安裝。
  */
+import * as fs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
 import { app } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import type { HandlerTable } from './host-handlers'
 import { UPDATE_RECHECK_INTERVAL_MS, UpdaterCore, type SendUpdaterState, type UpdaterLike } from './updater-core'
+import { findDiskShortage, type DiskShortage } from './install-space'
+import { RELAUNCHED_FLAG, parsePendingUpdate, type PendingUpdateStore } from './startup-update'
+
+/** `userData/pending_update.json` */
+function pendingStore (): PendingUpdateStore {
+  const file = path.join(app.getPath('userData'), 'pending_update.json')
+  return {
+    read: () => {
+      try { return parsePendingUpdate(fs.readFileSync(file, 'utf8')) } catch { return null }
+    },
+    write: (p) => {
+      try {
+        if (p) fs.writeFileSync(file, JSON.stringify(p, null, 2))
+        else fs.rmSync(file, { force: true })
+        return true
+      } catch (e) {
+        console.warn('[updater] pending_update.json 寫入失敗', e)
+        return false
+      }
+    }
+  }
+}
+
+/**
+ * 安裝位置寫不進去 = 為「所有使用者」安裝:更新要系統管理員權限。啟動時自動安裝會在程式關掉之後才跳 UAC,
+ * 按「否」程式就這樣不見了 → 這種安裝只提醒,由使用者自己按更新。
+ */
+function canWriteBeside (exe: string): boolean {
+  const probe = path.join(path.dirname(exe), `.ea-write-${process.pid}.tmp`)
+  try {
+    fs.writeFileSync(probe, '')
+    fs.rmSync(probe, { force: true })
+    return true
+  } catch {
+    return false
+  }
+}
 
 export type { SendUpdaterState } from './updater-core'
 
 export class AppUpdater extends UpdaterCore {
-  constructor (send: SendUpdaterState) {
+  constructor (
+    send: SendUpdaterState,
+    announceStartupInstall: (version: string, go: () => void) => void,
+    onDiskShortage: (s: DiskShortage) => void
+  ) {
     // 只出貨完整的 nsis 安裝檔,沒有 web installer(不設會每次下載都印警告)
     autoUpdater.disableWebInstaller = true
     autoUpdater.logger = {
@@ -55,7 +98,19 @@ export class AppUpdater extends UpdaterCore {
         version: app.getVersion(),
         isDev
       },
-      send
+      send,
+      pending: pendingStore(),
+      startupInstallAllowed: () => !process.argv.includes(RELAUNCHED_FLAG) && !process.argv.includes('--preview') && canWriteBeside(process.execPath),
+      announceStartupInstall,
+      installBlocker: () => {
+        const s = findDiskShortage(os.tmpdir(), path.dirname(process.execPath), (dir) => {
+          const st = fs.statfsSync(dir)
+          return st.bavail * st.bsize
+        })
+        if (!s) return null
+        onDiskShortage(s)
+        return `${s.drive} ${s.freeMb} MB < ${s.needMb} MB`
+      }
     })
     // 第 34 步:常駐時每 2 小時重新檢查(原本 16 小時;開著不關也收得到新版 → 提醒)。條件見 `shouldPeriodicCheck`
     setInterval(() => { this.periodicCheck() }, UPDATE_RECHECK_INTERVAL_MS).unref()

@@ -5,12 +5,12 @@
   - 頂端狀態卡:標題 + 開關,開著時一列四格狀態(目前進度 / 職業與等級 / 流派計畫 / 寶石計畫)+ 從頭開始、還原位置。
   - 下面四個子分頁(`tabState.ts` `guideView`):路線與職業 / 小卡外觀(含即時預覽)/ 流派計畫(GuidePlanEditor)/ 寶石(依流派計畫列出寶石在哪拿)。
   資料 data/poe1/campaign/guide.json(scripts/sync-campaign-guide.mjs:exile-leveling 路線 + GGPK 名稱 / 獎勵)。
-  兩個熱鍵在熱鍵總表編輯,頁頂唯讀列出。Client.txt 路徑與計時器共用(設定在計時器頁)。
+  三個熱鍵在熱鍵總表編輯,頁頂唯讀列出。Client.txt 路徑與計時器共用(設定在計時器頁)。
 -->
 <template>
   <overlay-gate v-if="!config.overlayMode" />
   <template v-else>
-    <page-hotkeys :ids="['guidePrev', 'guideNext']" />
+    <page-hotkeys :ids="['guidePrev', 'guideNext', 'guideToggle']" />
 
     <!-- 狀態卡 -->
     <section class="card gd-status" data-setting="guide">
@@ -51,7 +51,13 @@
             <option v-for="b in actBlocks" :key="b.start" :value="b.start">{{ b.label }}</option>
           </select>
           <button class="icon" data-action="guide-next" :disabled="isLast" :aria-label="t('ppz.guide.next')" :title="t('ppz.guide.next')" @click="guideAction('next')"><i class="fas fa-chevron-right" aria-hidden="true"></i></button>
-          <button class="btn sm reset" data-action="guide-reset-progress" @click="setGuideProgress(null)">{{ t('ppz.guide.reset_progress') }}</button>
+          <button class="btn sm reset" data-action="guide-reset-progress" @click="resetGuide()">{{ t('ppz.guide.reset_progress') }}</button>
+        </div>
+        <div v-if="guideChars.length" class="gd-jump" data-setting="guide-char">
+          <span class="jk">{{ t('ppz.guide.char') }}<help-tip id="guide-char" :text="t('ppz.guide.char_help')" /></span>
+          <select class="select sm area" :value="guideChar?.id ?? ''" data-setting="guide-char-pick" @change="pickGuideChar(($event.target as HTMLSelectElement).value)">
+            <option v-for="c in guideChars" :key="c.id" :value="c.id">{{ charText(c) }}</option>
+          </select>
         </div>
         <div class="gd-actions">
           <button v-if="g.pos" class="btn sm" data-action="guide-reset-pos" @click="g.pos = null">{{ t('ppz.guide.reset_pos') }}</button>
@@ -101,15 +107,22 @@
       <section v-else-if="view === 'card'" class="card" data-view="card">
         <div class="gd-look">
           <div class="gd-opts">
+            <span class="sub-label">{{ t('ppz.guide.mode') }}<help-tip id="guide-todo" :text="t('ppz.guide.todo_help')" /></span>
+            <div class="gd-pills" data-setting="guide-mode">
+              <button v-for="m in ['simple', 'full'] as const" :key="m" type="button" :class="{ on: g.mode === m }" :data-value="m" @click="g.mode = m">{{ t(`ppz.guide.mode_${m}`) }}</button>
+            </div>
+            <span class="note">{{ t(`ppz.guide.mode_${g.mode}_note`) }}</span>
+            <template v-if="g.mode === 'full'">
             <span class="sub-label">{{ t('ppz.guide.show_content') }}</span>
             <label v-if="!poe2" class="chk"><input v-model="g.rewards" type="checkbox" data-setting="guide-rewards"><span>{{ t('ppz.guide.rewards') }}</span></label>
             <label class="chk"><input v-model="g.nextStop" type="checkbox" data-setting="guide-next-stop"><span>{{ t('ppz.guide.show_next_stop') }}</span></label>
             <label class="chk"><input v-model="g.planShowCurrent" type="checkbox" data-setting="guide-plan-current"><span>{{ t('ppz.guide.plan.show_current') }}</span></label>
-            <label v-if="hasLevels" class="chk"><input v-model="g.areaLevel" type="checkbox" data-setting="guide-area-level"><span>{{ t('ppz.guide.show_area_level') }}</span></label>
             <label class="chk"><input v-model="g.hints" type="checkbox" data-setting="guide-hints"><span>{{ t('ppz.guide.hints') }}</span></label>
             <label v-if="!poe2" class="chk nested" :class="{ off: !g.hints }"><input v-model="g.dirHints" :disabled="!g.hints" type="checkbox" data-setting="guide-dir-hints"><span>{{ t('ppz.guide.dir_hints') }}</span></label>
             <span v-if="!poe2 && g.hints && g.dirHints" class="note nested">≈ {{ t('ppz.guide.dir_note') }}</span>
+            </template>
             <span class="sub-label">{{ t('ppz.guide.style') }}</span>
+            <label v-if="hasLevels" class="chk"><input v-model="g.areaLevel" type="checkbox" data-setting="guide-area-level"><span>{{ t('ppz.guide.show_area_level') }}</span></label>
             <label class="chk"><input v-model="g.colored" type="checkbox" data-setting="guide-colored"><span>{{ t('ppz.guide.colored') }}</span></label>
             <label class="font-row">{{ t('ppz.guide.font_size') }}
               <input v-model.number="g.fontSize" type="range" :min="FONT_MIN" :max="FONT_MAX" step="1" data-setting="guide-font-size">
@@ -120,11 +133,17 @@
             <span class="sub-label">{{ t('ppz.guide.preview') }}</span>
             <!-- 預覽:真實路線第 1 章交付任務那一塊的名稱;字級照設定(上限縮到 22px,避免撐爆設定視窗) -->
             <!-- PoE2:目前進度那一區(= 遊戲裡小卡現在的內容;2026-12-07 使用者要求預覽跟著進度) -->
-            <div v-if="poe2 && sample2" class="gd-preview" :class="{ mono: !g.colored }" :style="{ fontSize: Math.min(g.fontSize, 22) + 'px' }" data-guide="preview">
+            <div v-if="g.mode === 'simple' && simpleSample" class="gd-preview" :class="{ mono: !g.colored }" :style="{ fontSize: Math.min(g.fontSize, 22) + 'px' }" data-guide="preview">
+              <div class="pv-head"><span class="pv-act">{{ actText(simpleSample.act) }}</span> <b>{{ simpleSample.area }}</b></div>
+              <div v-if="g.areaLevel && simpleSample.lv" class="pv-lv" data-guide="preview-level">{{ simpleSample.lv }}</div>
+              <div v-for="x in simpleSample.todos" :key="x.key" class="pv-step">{{ x.done ? '☑' : '☐' }} {{ x.k === 'perm' ? '★ ' : '' }}<span v-for="(y, m) in x.parts" :key="m" :class="y.k ? `k-${y.k}` : undefined">{{ y.k === 'waypoint' ? `【${y.text}】` : y.text }}</span></div>
+            </div>
+            <div v-else-if="poe2 && sample2" class="gd-preview" :class="{ mono: !g.colored }" :style="{ fontSize: Math.min(g.fontSize, 22) + 'px' }" data-guide="preview">
               <div class="pv-head"><span class="pv-act">{{ actText(sample2.act) }}</span> <b>{{ sample2.area }}</b></div>
               <div v-if="g.areaLevel && sample2.lv" class="pv-lv" data-guide="preview-level">{{ sample2.lv }}</div>
               <template v-for="(x, n) in sample2.steps" :key="n">
                 <div class="pv-step" :class="{ 'pv-warn': x.warn }">{{ x.warn ? '⚠ ' : '' }}<span v-for="(y, m) in x.parts" :key="m" :class="y.k ? `k-${y.k}` : undefined">{{ y.text }}</span></div>
+                <ul v-if="x.list.length" class="pv-list" :class="{ 'pv-warn': x.warn }"><li v-for="(l, k) in x.list" :key="k"><span v-for="(y, m) in l" :key="m" :class="y.k ? `k-${y.k}` : undefined">{{ y.text }}</span></li></ul>
                 <ul v-if="g.hints && x.subs.length" class="pv-sub"><li v-for="(h, k) in x.subs" :key="k">{{ h }}</li></ul>
               </template>
               <div v-if="g.nextStop && sample2.next" class="pv-next">{{ t('ppz.guide.next_stop', { area: sample2.next }) }}</div>
@@ -147,7 +166,7 @@
 
       <guide-plan-editor v-else-if="view === 'plan'" />
 
-      <!-- 劇情指南(2026-12-09):整章地圖 + 這一區要做的事;只有 PoE1 -->
+      <!-- 劇情指南(2026-12-09):整章地圖 + 這一區要做的事;PoE2 2026-12-23 起 -->
       <guide-map-view v-else-if="view === 'map'" />
 
       <!-- 寶石:依使用中流派計畫,列出每顆寶石在哪個任務選、向誰買(2026-12-06 使用者裁定拿掉另外的寶石匯入) -->
@@ -187,8 +206,11 @@ import GuidePlanEditor from '../GuidePlanEditor.vue'
 import GuideMapView from '../GuideMapView.vue'
 import { guideView, jumpToTab } from '../tabState'
 import { GUIDE_BANDITS, GUIDE_FONT_MAX, GUIDE_FONT_MIN } from '@/web/overlay/guide-config'
-import { guideAction, guideBlock, guideData, guideGemPlan, guideJumpStep, guideLang, guideNextStop, guidePlan, guidePointer, guideSteps, isPoe2Guide, loadGuideData, setGuideProgress } from '@/web/overlay/guide-state'
-import { actName, areaLabel, areaLevel, blockEnd, gemLabel, pickText, routeBlocks, stepKey, stepParts, type AreaLevel } from '../../../../../core/src/campaign/guide'
+import { guideAction, guideBlock, guideData, guideGemPlan, guideJumpStep, guideLang, guideNextStop, guidePlan, guidePointer, guideSteps, isPoe2Guide, loadGuideData } from '@/web/overlay/guide-state'
+import { guideBlockTodos, guideChar, guideChars, pickGuideChar, resetGuide } from '@/web/overlay/guide-todo'
+import type { GuideChar } from '../../../../../core/src/campaign/chars'
+import { actName, areaLabel, areaLevel, blockEnd, gemLabel, pickText, routeBlocks, stepKey, stepList, stepParts, type AreaLevel } from '../../../../../core/src/campaign/guide'
+import { todoParts } from '../../../../../core/src/campaign/todo'
 import { allPlanGems } from '../../../../../core/src/campaign/plan'
 
 export default defineComponent({
@@ -201,11 +223,11 @@ export default defineComponent({
     const lang = () => guideLang()
     // PoE2 路線(資料已載入且是 PoE2;還沒載入時看設定的遊戲)
     const poe2 = computed(() => guideData.value ? isPoe2Guide() : config.game === 'poe2')
-    /** PoE2 只有小卡外觀 / 流派計畫(路線沒有可選的分支、沒有職業獎勵 / 寶石在哪拿) */
-    const view = computed(() => poe2.value && (guideView.value === 'route' || guideView.value === 'gems' || guideView.value === 'map') ? 'card' : guideView.value)
+    /** PoE2 只有劇情指南 / 小卡外觀 / 流派計畫(路線沒有可選的分支、沒有職業獎勵 / 寶石在哪拿) */
+    const view = computed(() => poe2.value && (guideView.value === 'route' || guideView.value === 'gems') ? 'card' : guideView.value)
     const actText = (n: number) => actName(guideData.value, n, lang()) ?? t('ppz.guide.act', { n })
 
-    const views = computed(() => (poe2.value ? ['card', 'plan'] as const : ['map', 'route', 'card', 'plan', 'gems'] as const).map(id => ({ id, label: t(`ppz.guide.view_${id}`) })))
+    const views = computed(() => (poe2.value ? ['map', 'card', 'plan'] as const : ['map', 'route', 'card', 'plan', 'gems'] as const).map(id => ({ id, label: t(`ppz.guide.view_${id}`) })))
     const hasLevels = computed(() => !!guideData.value?.areaLevels && Object.keys(guideData.value.areaLevels).length > 0)
     const classes = computed(() => {
       const d = guideData.value
@@ -277,6 +299,20 @@ export default defineComponent({
       }
     })
 
+    const charText = (c: GuideChar) => [c.name ?? t(c.fresh ? 'ppz.guide.char_new' : 'ppz.guide.char_unknown'), c.level ? `Lv ${c.level}` : '', c.step ? actText(c.step.act) : ''].filter(Boolean).join(' · ')
+    /** 簡易版預覽 = 目前進度那一區的待辦 */
+    const simpleSample = computed(() => {
+      const d = guideData.value
+      const s = guideBlock.value[0]
+      if (!d || !s) return null
+      return {
+        act: s.act,
+        area: areaLabel(d, s.step.area, lang()),
+        lv: levelText(areaLevel(d, s.step.area)),
+        todos: guideBlockTodos.value.map(x => ({ key: x.key, done: x.done, k: x.k, parts: todoParts(d, guideSteps.value, x, lang()) }))
+      }
+    })
+
     const sample2 = computed(() => {
       const d = guideData.value
       if (!d || !poe2.value) return null
@@ -287,7 +323,7 @@ export default defineComponent({
       return {
         act: block[0].act,
         area: areaLabel(d, block[0].step.area, L),
-        steps: block.map(s => ({ parts: stepParts(d, s.step, L), warn: s.step.warn === true, subs: (s.step.sub ?? []).map(h => pickText(h, L)) })),
+        steps: block.map(s => ({ parts: stepParts(d, s.step, L), list: stepList(d, s.step, L), warn: s.step.warn === true, subs: (s.step.sub ?? []).map(h => pickText(h, L)) })),
         next: nx ? (nx.act !== block[0].act ? `${actText(nx.act)} ` : '') + areaLabel(d, nx.area, L) : '',
         lv: levelText(areaLevel(d, block[0].step.area))
       }
@@ -335,7 +371,7 @@ export default defineComponent({
     })
 
     return {
-      t, config, g, views, guideView, view, poe2, hasLevels, actText, sample2, setGuideProgress, bandits: GUIDE_BANDITS, classes, progress, classStatus, planStatus, gemStatus, sample,
+      t, config, g, views, guideView, view, poe2, hasLevels, actText, sample2, resetGuide, guideChar, guideChars, pickGuideChar, charText, simpleSample, bandits: GUIDE_BANDITS, classes, progress, classStatus, planStatus, gemStatus, sample,
       gemRows, missing, transfig, transfigHead, jumpToTab, guideAction, guideJumpStep, pointer, acts, curAct, curBlock, actBlocks, isLast, jumpAct, FONT_MIN: GUIDE_FONT_MIN, FONT_MAX: GUIDE_FONT_MAX
     }
   }
@@ -387,6 +423,7 @@ p.note { margin: 0.3em 0 0; }
 .pv-warn { color: #ffb35c; }
 .pv-step { padding: 0.12em 0; }
 .pv-reward { margin-left: 0.6em; font-size: 0.88em; color: #d8aa4b; }
+.pv-list { list-style: disc; margin: 0.05em 0 0.1em 0.35em; padding-left: 1.25em; }
 .pv-sub { list-style: none; margin: 0 0 0 0.6em; padding: 0; font-size: 0.9em; opacity: 0.85; }
 .pv-sub .dir { font-style: italic; }
 .k-quest { color: #d8aa4b; }
@@ -394,11 +431,13 @@ p.note { margin: 0.3em 0 0; }
 .k-passive { color: #ffd76e; }
 .k-spirit { color: #f39cff; }
 .k-gem { color: #4fd8c8; }
-.k-wp { color: #8fd3ff; }
+.k-wp, .k-waypoint { color: #8fd3ff; }
+.k-item { color: #9be39b; }
+.k-area, .k-trial { color: #c8b8ff; }
 .pv-plan { margin-top: 0.25em; padding: 0.2em 0.4em; border-radius: 0.3em; background: rgb(255 255 255 / 0.06); font-size: 0.92em; color: #d8aa4b; }
 .pv-gem { margin-left: 0.4em; padding: 0 0.35em; border-radius: 0.25em; background: rgb(255 255 255 / 0.1); color: #f2efe6; }
 .pv-next { margin-top: 0.3em; color: #ffb36b; font-size: 0.95em; }
-.gd-preview.mono .k-quest, .gd-preview.mono .k-kill, .gd-preview.mono .k-passive, .gd-preview.mono .k-spirit, .gd-preview.mono .k-gem, .gd-preview.mono .k-wp, .gd-preview.mono .pv-next, .gd-preview.mono .pv-reward, .gd-preview.mono .pv-act, .gd-preview.mono .pv-plan, .gd-preview.mono .pv-warn { color: inherit; }
+.gd-preview.mono .k-quest, .gd-preview.mono .k-kill, .gd-preview.mono .k-passive, .gd-preview.mono .k-spirit, .gd-preview.mono .k-gem, .gd-preview.mono .k-wp, .gd-preview.mono .k-waypoint, .gd-preview.mono .k-item, .gd-preview.mono .k-area, .gd-preview.mono .k-trial, .gd-preview.mono .pv-next, .gd-preview.mono .pv-reward, .gd-preview.mono .pv-act, .gd-preview.mono .pv-plan, .gd-preview.mono .pv-warn { color: inherit; }
 .warn { color: var(--warn, #e8b04a); font-size: var(--fs-xs); }
 .gd-gemlist { list-style: none; margin: 0.4em 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.3em; }
 .gd-gemlist li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.2em 0.7em; padding: 0.35em 0.5em; border-radius: 0.35em; background: var(--surface-2, rgb(128 128 128 / 0.12)); font-size: var(--fs-sm); }

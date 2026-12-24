@@ -344,6 +344,14 @@ describe('FilterSyncService', () => {
     expect(server.calls[2].headers['If-None-Match']).toBe(`"${sha('v1').slice(0, 8)}"`)
     expect((await svc.view()).lastCheckOutcome).toBe('unchanged')
 
+    // 玩家把檔案刪了:不帶 ETag → 伺服器給完整內容,補回來
+    fs.rmSync(target())
+    await clock.advance(60_000)
+    server.responses.push(filterResponse('v1'))
+    await svc.checkNow(); await flush()
+    expect(server.calls[3].headers['If-None-Match']).toBeUndefined()
+    expect(fs.readFileSync(target(), 'utf8')).toBe('v1')
+
     // 新版:舊檔先備份再覆蓋
     await clock.advance(60_000)
     server.responses.push(filterResponse('v2', { 'x-filter-reason': 'prices' }))
@@ -457,6 +465,22 @@ describe('FilterSyncService', () => {
     await svc.checkNow(); await flush()
     expect(server.calls.at(-1)!.headers['If-None-Match']).toBe(`"${sha('v2').slice(0, 8)}"`)
     expect((await svc.view()).conflict).toBeNull()
+  })
+
+  it('上次寫的是另一份過濾器:對目前這份選「不覆蓋」後照樣帶 ETag,不會每次檢查都再問', async () => {
+    const svc = make()
+    await paired(svc)
+    fs.writeFileSync(path.join(path.dirname(target()), '另一份.filter'), 'player own filter')
+    fs.rmSync(target())
+    await clock.advance(60_000)
+    server.responses.push(filterResponse('v2', { 'x-filter-file': encodeURIComponent('另一份.filter') }))
+    await svc.checkNow(); await flush()
+    expect((await svc.view()).conflict).not.toBeNull()
+    await svc.resolveConflict(false)
+    await clock.advance(60_000)
+    server.responses.push(status(304))
+    await svc.checkNow(); await flush()
+    expect(server.calls.at(-1)!.headers['If-None-Match']).toBe(`"${sha('v2').slice(0, 8)}"`)
   })
 
   it('備份輪替:每份過濾器只留最近 3 版', async () => {

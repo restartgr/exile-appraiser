@@ -145,7 +145,7 @@ export interface Config {
   hotkeyStashToggle: string
   /** 2026-10-14:框選倉庫 OCR 區域的熱鍵(預設空 = 不註冊;overlay 模式 + PoE1 才註冊)。 */
   hotkeyStashRegion: string
-  /** 自動更新(預設 true):安裝版背景下載、結束程式時靜默套用;false = 手動下載 / 安裝(main/src/updater-core.ts)。 */
+  /** 自動更新(預設 true):安裝版背景下載、下次開啟程式時靜默套用;false = 手動下載 / 安裝(main/src/updater-core.ts)。 */
   autoUpdate: boolean
   /** 啟動時短暫顯示「已在背景執行」提示(預設 true;main/src/startup-toast.ts)。 */
   startupToast: boolean
@@ -230,6 +230,7 @@ export interface Config {
   /** 章節助手上一區 / 下一區熱鍵(預設空;只在 overlay + PoE1 + 章節助手開著) */
   hotkeyGuidePrev: string
   hotkeyGuideNext: string
+  hotkeyGuideToggle: string
   /** 2026-12-21 手把熱鍵(查價 / 鎖定查價 / 懸浮選單;gamepad-bindings.ts) */
   gamepad: GamepadBindingsConfig
   /** 計時器顯示的分段列數(1–20) */
@@ -474,6 +475,7 @@ function createConfig (): Config {
     campaignGuide: defaultGuideConfig(),
     hotkeyGuidePrev: '',
     hotkeyGuideNext: '',
+    hotkeyGuideToggle: '',
     gamepad: defaultGamepad(),
     speedrunRows: 5,
     timerMode: 'speedrun' as TimerMode,
@@ -581,6 +583,7 @@ function serialize (): string {
     campaignGuide: config.campaignGuide,
     hotkeyGuidePrev: config.hotkeyGuidePrev,
     hotkeyGuideNext: config.hotkeyGuideNext,
+    hotkeyGuideToggle: config.hotkeyGuideToggle,
     gamepad: config.gamepad,
     speedrunRows: config.speedrunRows,
     timerMode: config.timerMode,
@@ -602,11 +605,12 @@ function applyLoaded (raw: string) {
   const fresh = createConfig()
   for (const key of ['game', 'realm', 'language', 'accountName', 'restoreClipboard', 'hotkey',
     'hotkeyHold', 'hotkeyLocked', 'overlayKey', 'autoSwitchGame', 'overlayMode', 'overlayBackgroundClose'] as const) {
-    if (loaded[key] !== undefined) (config as any)[key] = loaded[key]
+    // 型別不對的欄位略過用預設;不能讓一個壞值拋錯、使後面整份設定都沒載入
+    if (loaded[key] !== undefined && typeof loaded[key] === typeof fresh[key]) (config as any)[key] = loaded[key]
   }
   config.poe2TradeWeb = normPoe2TradeWeb(loaded.poe2TradeWeb) // 壞值 / 舊檔 → pathofexile2.com
   // 舊版設定 `hotkey: 'Ctrl+D'`(整組)→ APT 語意:主鍵 `D` + 按住 `Ctrl`
-  if (loaded.hotkey?.includes('+') && loaded.hotkeyHold === undefined) {
+  if (typeof loaded.hotkey === 'string' && loaded.hotkey.includes('+') && loaded.hotkeyHold === undefined) {
     const keys = loaded.hotkey.split('+').map(k => k.trim()).filter(Boolean)
     const mods = keys.filter(k => /^(ctrl|control|alt|shift)$/i.test(k))
     const main = keys.filter(k => !mods.includes(k))
@@ -768,6 +772,7 @@ function applyLoaded (raw: string) {
   config.campaignGuide = normGuideConfig(loaded.campaignGuide)
   config.hotkeyGuidePrev = typeof loaded.hotkeyGuidePrev === 'string' ? loaded.hotkeyGuidePrev : fresh.hotkeyGuidePrev
   config.hotkeyGuideNext = typeof loaded.hotkeyGuideNext === 'string' ? loaded.hotkeyGuideNext : fresh.hotkeyGuideNext
+  config.hotkeyGuideToggle = typeof loaded.hotkeyGuideToggle === 'string' ? loaded.hotkeyGuideToggle : fresh.hotkeyGuideToggle
   config.gamepad = normGamepad(loaded.gamepad)
   config.speedrunRows = typeof loaded.speedrunRows === 'number' && Number.isFinite(loaded.speedrunRows)
     ? Math.min(20, Math.max(1, Math.round(loaded.speedrunRows)))
@@ -866,6 +871,7 @@ export function hostConfigOf (c: Config, regexHotkeys: readonly RegexBookmarkHot
     campaignGuide: c.campaignGuide.enabled,
     hotkeyGuidePrev: c.hotkeyGuidePrev,
     hotkeyGuideNext: c.hotkeyGuideNext,
+    hotkeyGuideToggle: c.hotkeyGuideToggle,
     gamepad: { ...c.gamepad },
     // 第 33 步:書籤個別熱鍵存在 regex_state.json(regex/store.ts 讀檔後寫入這個 ref);main 只註冊目前遊戲的
     regexBookmarkHotkeys: regexHotkeys.map(b => ({ ...b }))
@@ -917,11 +923,17 @@ export async function initConfig (): Promise<void> {
     saveTimer = null
     if (contents === appliedExternal) return
     appliedExternal = null
-    saveTimer = setTimeout(() => { void Host.saveConfig(contents) }, 300)
+    saveTimer = setTimeout(() => { saveTimer = null; void Host.saveConfig(contents) }, 300)
+  })
+  // 遊戲回到前景才真的註冊熱鍵,結果之後才知道(needsRestart 只由 host-config 的回傳帶)
+  Host.onHotkeyRegistration((r) => {
+    hotkeyRegistration.value = { ...r, needsRestart: hotkeyRegistration.value?.needsRestart }
   })
   // 另一端(Electron 視窗 ↔ 瀏覽器預覽分頁)存了設定:內容不同才套用,且不觸發再次存檔
   Host.onConfigChanged(({ contents, source }) => {
     if (contents === serialize()) return
+    // 這邊剛改、還沒寫出去:不套用對方的(否則這次的改動無聲消失),寫出後由對方套用
+    if (saveTimer) return
     try {
       applyLoaded(contents)
       appliedExternal = serialize()

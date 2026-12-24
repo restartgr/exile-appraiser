@@ -1,9 +1,11 @@
 // 章節地圖(2026-12-09,章節助手「劇情指南」):PoE1 遊戲內世界面板的節點與底圖。
 // 資料 = data/poe1/campaign/maps/pins.json(scripts/sync-campaign-maps.mjs,全部取自 GGPK:mappins / worldareas / acts)。
 // 座標 = 世界面板座標(`panel`,902 × 570);底圖不論解析度都以比例對位。
+// PoE2(2026-12-23,使用者要求跟 1 代一樣用原本的地圖):data/poe2/campaign/maps/(scripts/sync-campaign-maps-poe2.mjs),面板 1496 × 800;
+//   第 1–4 章是遊戲檔裡的平面原圖、第 5 / 6 章由世界地圖場景畫出;pins.json 只有位置與連線,名稱 / 傳送點 / 頭目由 `poe2Maps` 從 guide.json 補上。
 // 零依賴:main(esbuild)與 renderer 都能 import。
 
-import { blockEnd, type FlatStep, type GuideText } from './guide'
+import { areaInfoOf, blockEnd, type FlatStep, type GuideData, type GuideText } from './guide'
 
 export interface MapPin {
   id: string
@@ -14,6 +16,8 @@ export interface MapPin {
   name: GuideText
   wp?: true
   town?: true
+  /** 有頭目(只有 PoE2) */
+  boss?: true
 }
 export interface ActMap { img: string, pins: MapPin[], edges: Array<[string, string]> }
 export interface CampaignMaps {
@@ -21,6 +25,43 @@ export interface CampaignMaps {
   source: { ggpk: string }
   panel: { w: number, h: number }
   acts: Record<string, ActMap>
+}
+
+/** data/poe2/campaign/maps/pins.json:只有位置與連線 */
+export interface Poe2MapData {
+  schema: number
+  source: { ggpk: string }
+  panel: { w: number, h: number }
+  acts: Record<string, { img: string, pins: Array<{ id: string, x: number, y: number, areas: string[] }>, edges: Array<[string, string]> }>
+}
+
+/** PoE2 地圖資料 + 路線資料(名稱 / 城鎮 / 傳送點 / 頭目;介面換字後的那一份)→ 與 PoE1 同一種地圖 */
+export function poe2Maps (d: Poe2MapData, g: GuideData): CampaignMaps {
+  const acts: Record<string, ActMap> = {}
+  for (const [n, a] of Object.entries(d.acts)) {
+    acts[n] = {
+      img: a.img,
+      edges: a.edges,
+      pins: a.pins.map(p => {
+        const info = areaInfoOf(g, p.id)
+        return {
+          ...p,
+          name: g.areas[p.id] ?? { en: p.id, zh: null },
+          ...(info?.wp ? { wp: true as const } : {}),
+          ...(info?.bosses?.length ? { boss: true as const } : {}),
+          ...(g.towns?.includes(p.id) ? { town: true as const } : {})
+        }
+      })
+    }
+  }
+  return { schema: d.schema, source: d.source, panel: d.panel, acts }
+}
+
+/** 放大檢視的參數:`minW` = 至少看到多寬、`pad` = 四周留多少(以 PoE1 面板寬 902 為準,依面板大小等比) */
+export function zoomOpt (m: CampaignMaps, kind: 'full' | 'zoom' | 'mini' | 'peek'): { minW: number, pad: number } {
+  const o = { full: { minW: 360, pad: 46 }, zoom: { minW: 300, pad: 30 }, mini: { minW: 240, pad: 34 }, peek: { minW: 220, pad: 40 } }[kind]
+  const k = m.panel.w / 902
+  return { minW: o.minW * k, pad: o.pad * k }
 }
 
 /** 檢視範圍(世界面板座標) */

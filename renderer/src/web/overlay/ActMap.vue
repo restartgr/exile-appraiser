@@ -1,13 +1,14 @@
 <!--
-  章節地圖(2026-12-09,章節助手「劇情指南」與小卡迷你地圖共用):PoE1 世界面板底圖 + 節點 + 連線。
-  資料 data/poe1/campaign/maps/(scripts/sync-campaign-maps.mjs,全部取自 GGPK,座標 = 世界面板座標 902 × 570)。
+  章節地圖(2026-12-09,章節助手「劇情指南」與小卡迷你地圖共用;2026-12-23 起 PoE2 也用):遊戲世界地圖底圖 + 節點 + 連線。
+  資料 data/<遊戲>/campaign/maps/(scripts/sync-campaign-maps{,-poe2}.mjs),座標 = 面板座標(PoE1 902 × 570、PoE2 1496 × 800)。
   - `view` = 要畫的範圍(世界面板座標);外框寬高比照它,底圖以比例放大平移(不依賴底圖像素大小)。
   - 節點:路線上的(`order` 有)亮、帶順序數字;`current` 金色光暈(你在這裡)、`next` 橘框(下一站)、`selected` 白框。
   - `interactive` 才可點 / 滑過(emit select / hover);小卡裡不可互動(點擊穿透由外層決定)。
+  - `marks`(PoE2):圓點加傳送點 ◆ / 頭目小標記;PoE2 路線不列回城鎮的步驟 → 城鎮照樣算在路線上。
   - 尺寸全用 em,跟著外層字級。
 -->
 <template>
-  <div ref="root" class="am" :class="{ interactive }" :style="{ aspectRatio: `${view.w} / ${view.h}` }" data-guide="act-map">
+  <div ref="root" class="am" :class="{ interactive, marks }" :style="{ aspectRatio: `${view.w} / ${view.h}` }" data-guide="act-map">
     <img class="am-img" :src="src" alt="" draggable="false" :style="imgStyle" @error="broken = true">
     <div v-if="broken" class="am-broken">{{ brokenText }}</div>
     <svg class="am-lines" :viewBox="`${view.x} ${view.y} ${view.w} ${view.h}`" preserveAspectRatio="none" aria-hidden="true">
@@ -17,7 +18,8 @@
       :class="p.cls" :style="{ left: p.left, top: p.top }" :data-pin="p.id" :title="p.title" :aria-label="interactive ? p.name : undefined"
       @mouseenter="interactive && emit('hover', p.id)" @mouseleave="interactive && emit('hover', null)" @focus="interactive && emit('hover', p.id)" @blur="interactive && emit('hover', null)"
       @click="interactive && emit('select', p.id)">
-      <span class="am-dot"><span v-if="p.n" class="am-n">{{ p.n }}</span><i v-else-if="p.town" class="fas fa-house" aria-hidden="true"></i></span>
+      <span class="am-dot"><span v-if="p.n" class="am-n">{{ p.n }}</span><i v-else-if="p.town" class="fas fa-house" aria-hidden="true"></i>
+        <span v-if="p.boss" class="am-boss" data-mark="boss"><i class="fas fa-skull" aria-hidden="true"></i></span><span v-if="p.wp" class="am-wp" data-mark="wp" aria-hidden="true">◆</span></span>
       <span v-if="p.label" class="am-lbl">{{ p.name }}</span>
     </component>
   </div>
@@ -25,7 +27,7 @@
 
 <script setup lang="ts">
 import { computed, onUnmounted, shallowRef, watch } from 'vue'
-import type { ActMap, ViewRect } from '../../../../core/src/campaign/map'
+import type { ActMap, MapPin, ViewRect } from '../../../../core/src/campaign/map'
 import { pickText, type GuideLang } from '../../../../core/src/campaign/guide'
 import { mapImageUrl } from './guide-state'
 
@@ -41,8 +43,10 @@ const props = withDefaults(defineProps<{
   /** 哪些節點顯示名稱:all / route(路線上的)/ marked(目前、下一站、選取的) */
   labels?: 'all' | 'route' | 'marked'
   interactive?: boolean
+  /** 標出傳送點 / 頭目(PoE2) */
+  marks?: boolean
   brokenText?: string
-}>(), { order: null, current: null, next: null, selected: null, labels: 'route', interactive: false, brokenText: '' })
+}>(), { order: null, current: null, next: null, selected: null, labels: 'route', interactive: false, marks: false, brokenText: '' })
 const emit = defineEmits<{ select: [id: string], hover: [id: string | null] }>()
 
 const broken = shallowRef(false)
@@ -92,6 +96,9 @@ function labelRect (x: number, y: number, name: string) {
   return { l: x - w / 2, r: x + w / 2, t: top, b: top + h }
 }
 
+/** 在路線上(PoE2 的城鎮沒有步驟,也算) */
+const onRoute = (p: MapPin) => (props.order?.get(p.id) ?? 0) > 0 || (props.marks && p.town === true)
+
 const shown = computed(() => {
   const v = props.view
   const W = box.value.w
@@ -99,7 +106,7 @@ const shown = computed(() => {
   const pins = props.map.pins.filter(p => inView(p.x, p.y))
   const isMarked = (id: string) => id === props.current || id === props.next || id === props.selected
   // 決定哪些顯示名稱:依優先序放,撞到已放的就不放(還沒量到大小 = 全放)
-  const want = pins.filter(p => props.labels === 'all' || isMarked(p.id) || (props.labels === 'route' && (props.order?.get(p.id) ?? 0) > 0))
+  const want = pins.filter(p => props.labels === 'all' || isMarked(p.id) || (props.labels === 'route' && onRoute(p)))
   want.sort((a, b) => (isMarked(b.id) ? 1 : 0) - (isMarked(a.id) ? 1 : 0) || ((props.order?.get(a.id) ?? 999) - (props.order?.get(b.id) ?? 999)))
   const labeled = new Set<string>()
   const placed: Array<ReturnType<typeof labelRect>> = []
@@ -118,13 +125,15 @@ const shown = computed(() => {
       name: pickText(p.name, props.lang),
       n,
       town: p.town === true,
+      wp: props.marks && p.wp === true,
+      boss: props.marks && p.boss === true,
       label,
       title: label ? undefined : pickText(p.name, props.lang),
       left: `${(p.x - v.x) / v.w * 100}%`,
       top: `${(p.y - v.y) / v.h * 100}%`,
       cls: {
         route: n > 0,
-        off: props.order != null && n === 0,
+        off: props.order != null && !onRoute(p),
         wp: p.wp === true,
         town: p.town === true,
         current: p.id === props.current,
@@ -141,8 +150,7 @@ const lines = computed(() => {
   for (const [a, b] of props.map.edges) {
     const p = at.get(a); const q = at.get(b)
     if (!p || !q) continue
-    const onRoute = (props.order?.get(a) ?? 0) > 0 && (props.order?.get(b) ?? 0) > 0
-    out.push({ k: `${a}|${b}`, x1: p.x, y1: p.y, x2: q.x, y2: q.y, cls: onRoute || !props.order ? 'route' : 'off' })
+    out.push({ k: `${a}|${b}`, x1: p.x, y1: p.y, x2: q.x, y2: q.y, cls: (onRoute(p) && onRoute(q)) || !props.order ? 'route' : 'off' })
   }
   // 目前 → 下一站:另畫一條醒目的(不一定相鄰,例:傳送點)
   const c = props.current ? at.get(props.current) : null
@@ -183,4 +191,12 @@ const lines = computed(() => {
 }
 .am-pin.current .am-lbl { color: #ffd98a; }
 .am-pin.next .am-lbl { color: #ffb36b; }
+/* 圓點中心對準節點、標籤掛在下面(PoE2 節點較密,標籤不能把圓點推離地標) */
+.am.marks .am-pin { transform: translate(-50%, 0); margin-top: -0.54em; }
+.am.marks .am-pin.off { margin-top: -0.36em; }
+.am.marks .am-pin.current { margin-top: -0.64em; }
+.am.marks .am-dot { position: relative; flex: none; }
+.am-boss, .am-wp { position: absolute; top: -0.62em; line-height: 1; text-shadow: 0 0 0.2em #000, 0 0 0.2em #000; }
+.am-boss { right: -0.75em; color: #ff8f80; font-size: 0.72em; }
+.am-wp { left: -0.72em; color: #8fc7ff; font-size: 0.8em; }
 </style>

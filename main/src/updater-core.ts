@@ -5,15 +5,14 @@
  * 狀態流:
  * - 共同:initial → checking → available | not-available | error
  * - `autoUpdate` 開(預設)+ 安裝版:checking →(update-available)downloading → downloaded
- *   → 使用者結束程式時 electron-updater 靜默執行安裝程式(`autoInstallOnAppQuit`);或按「立即重啟並更新」= `quitAndInstall(true, true)`。
+ *   → **下次開啟程式時**靜默安裝並重新開啟(`startup-update.ts`,2026-12-23);或按「立即重啟並更新」= `quitAndInstall(true, true)`。
  * - `autoUpdate` 關:available →(使用者按下載)downloading → downloaded →(使用者按安裝)`quitAndInstall(false)`。
  * - portable / 非 Windows(`not-supported`):只檢查、不下載,UI 導去 Releases。`--no-updates`(`disabled-by-flag`):連檢查都不做。
  *
- * ⚠ electron-updater 只在「下載完成那一刻」`autoInstallOnAppQuit === true` 才註冊 quit handler(BaseUpdater.addQuitHandler),
- * 之後才改成 true 也不會裝。所以下載完成前旗標一律維持 true(安裝版),`update-downloaded` 之後(下一個 tick,
- * handler 已註冊)才依 `autoUpdate` 設成真正的值;quit handler 在結束當下才讀旗標,所以之後切換設定仍即時生效。
+ * ⚠ `autoInstallOnAppQuit` 一律 false:結束程式後常常馬上關機,安裝停在「舊版已移除、新版還沒複製」就整個程式不見(使用者回報)。
  */
 import type { NoDownloadReason, UpdaterInfo } from '@ipc/types'
+import { shouldInstallAtStartup, type PendingUpdate, type PendingUpdateStore } from './startup-update'
 
 export const RELEASES_URL = 'https://github.com/Hsiung-Shao/exile-appraiser/releases'
 
@@ -44,8 +43,15 @@ export interface UpdaterCoreDeps {
   env: UpdaterEnv
   send: SendUpdaterState
   log?: (msg: string) => void
-  /** 延後到下一個 tick(預設 setImmediate);測試可換成手動佇列。 */
-  defer?: (fn: () => void) => void
+  /** 「下次開啟時安裝」的記錄(省略 = 不做啟動時安裝) */
+  pending?: PendingUpdateStore
+  /** 這次啟動准不准自動安裝(自我重新啟動 / 預覽 = false) */
+  startupInstallAllowed?: () => boolean
+  /** 顯示「正在更新」後呼叫 `go` 開始安裝 */
+  announceStartupInstall?: (version: string, go: () => void) => void
+  now?: () => number
+  /** 現在不能安裝的原因(磁碟空間不足);null = 可以。被擋時狀態變 error,舊版照常使用 */
+  installBlocker?: () => string | null
 }
 
 export function releaseTagUrl (version: string): string {
@@ -61,12 +67,10 @@ export function resolveReason (env: Pick<UpdaterEnv, 'argv' | 'portableDir' | 'p
 /**
  * electron-updater 兩個旗標該是什麼。
  * - `autoDownload`:只有安裝版且 `autoUpdate` 開。
- * - `autoInstallOnAppQuit`:安裝版在「還沒下載完」時一律 true(讓下載完成時 quit handler 註冊得上,見檔頭 ⚠);
- *   下載完之後 = `autoUpdate`。portable / 停用一律 false。
+ * - `autoInstallOnAppQuit`:一律 false(見檔頭 ⚠)。
  */
-export function updaterFlags (reason: NoDownloadReason, autoUpdate: boolean, downloaded: boolean): { autoDownload: boolean, autoInstallOnAppQuit: boolean } {
-  if (reason !== 'unsigned-build') return { autoDownload: false, autoInstallOnAppQuit: false }
-  return { autoDownload: autoUpdate, autoInstallOnAppQuit: downloaded ? autoUpdate : true }
+export function updaterFlags (reason: NoDownloadReason, autoUpdate: boolean): { autoDownload: boolean, autoInstallOnAppQuit: false } {
+  return { autoDownload: reason === 'unsigned-build' && autoUpdate, autoInstallOnAppQuit: false }
 }
 
 /** 第 34 步:常駐時重新檢查更新的間隔(原本 16 小時)。 */
@@ -110,12 +114,16 @@ export class UpdaterCore {
   private readonly isDev: boolean
   private readonly forceCheck: boolean
   private readonly log: (msg: string) => void
-  private readonly defer: (fn: () => void) => void
+  /** 啟動時就在的記錄;這次才下載完的不算(要等下次開啟) */
+  private readonly pendingAtLaunch: PendingUpdate | null
+  private startupCheckAt = 0
+  private readonly now: () => number
 
   constructor (private readonly deps: UpdaterCoreDeps) {
     const { env, updater } = deps
     this.log = deps.log ?? ((m) => { console.log(m) })
-    this.defer = deps.defer ?? ((fn) => { setImmediate(fn) })
+    this.now = deps.now ?? Date.now
+    this.pendingAtLaunch = deps.pending?.read() ?? null
     this.updatesDisabled = env.argv.includes('--no-updates')
     this.isDev = env.isDev
     this.forceCheck = env.argv.includes('--force-update-check')
@@ -133,6 +141,8 @@ export class UpdaterCore {
       this.set({ state: downloading ? 'downloading' : 'available', version: info.version, releaseNotesUrl: releaseTagUrl(info.version), checkedAt: Date.now() })
     })
     updater.on('update-not-available', () => {
+      // 已是最新(上次的更新裝好了)→ 記錄用不到了
+      if (this.pendingAtLaunch) this.deps.pending?.write(null)
       this.set({ state: 'not-available', version: undefined, releaseNotesUrl: RELEASES_URL, checkedAt: Date.now() })
     })
     updater.on('error', (err: unknown) => {
@@ -144,11 +154,7 @@ export class UpdaterCore {
     updater.on('update-downloaded', (info: { version: string, downloadedFile?: string }) => {
       this.log(`[updater] downloaded ${info.version} → ${info.downloadedFile ?? '(unknown path)'}`)
       this.set({ state: 'downloaded', version: info.version, releaseNotesUrl: releaseTagUrl(info.version) })
-      // electron-updater 在這個事件之後才(同步)註冊 quit handler;下一個 tick 再把旗標設成真正的值
-      this.defer(() => {
-        this.applyFlags()
-        this.log(`[updater] autoInstallOnAppQuit=${String(updater.autoInstallOnAppQuit)}(autoUpdate=${String(this._autoUpdate)})`)
-      })
+      this.afterDownloaded(info.version)
     })
   }
 
@@ -156,10 +162,56 @@ export class UpdaterCore {
   get autoUpdate (): boolean { return this._autoUpdate }
 
   private applyFlags () {
-    const f = updaterFlags(this.reason, this._autoUpdate, this._info.state === 'downloaded')
+    const f = updaterFlags(this.reason, this._autoUpdate)
     this.deps.updater.autoDownload = f.autoDownload
-    // 開發模式(--force-update-check + make-fake-update-feed 的假 exe)結束時絕不執行下載檔
-    this.deps.updater.autoInstallOnAppQuit = f.autoInstallOnAppQuit && !this.isDev
+    this.deps.updater.autoInstallOnAppQuit = f.autoInstallOnAppQuit
+  }
+
+  /** 下載完成(含啟動時從快取取回):這次就裝,或記下來等下次開啟 */
+  private afterDownloaded (version: string) {
+    if (this.isDev || !this.deps.pending) return
+    const pending = this.pendingAtLaunch
+    if (this.deps.announceStartupInstall && shouldInstallAtStartup({
+      pendingAtLaunch: pending,
+      downloadedVersion: version,
+      autoUpdate: this._autoUpdate,
+      msSinceStartupCheck: this.startupCheckAt ? this.now() - this.startupCheckAt : Infinity,
+      allowed: this.deps.startupInstallAllowed?.() !== false
+    })) {
+      if (this.blockedFromInstall()) return
+      const attempts = pending!.attempts + 1
+      this.deps.announceStartupInstall(version, () => {
+        // 提示顯示期間使用者可能關掉自動更新
+        if (!this._autoUpdate) return
+        // 真的要裝才計次;沒寫成功就不裝:裝失敗又開起舊版時會無限重裝
+        if (!this.deps.pending!.write({ version, attempts })) {
+          this.log('[updater] 更新記錄寫入失敗,這次不自動安裝')
+          return
+        }
+        this.log(`[updater] 啟動時安裝 ${version}(第 ${attempts} 次)`)
+        this.install()
+      })
+      return
+    }
+    this.syncPending()
+  }
+
+  /** 先擋再關程式;不計入嘗試次數,下次開啟再試 */
+  private blockedFromInstall (): boolean {
+    const why = this.deps.installBlocker?.() ?? null
+    if (why === null) return false
+    this.set({ state: 'error', error: why, errorKind: 'disk-space' })
+    return true
+  }
+
+  /** 已下載而且自動更新開著 → 記下「下次開啟時安裝」(同一版保留次數);自動更新關 → 清掉 */
+  private syncPending () {
+    if (this.isDev || !this.deps.pending || this._info.state !== 'downloaded') return
+    const version = this._info.version!
+    if (!this._autoUpdate) { this.deps.pending.write(null); return }
+    const attempts = this.pendingAtLaunch?.version === version ? this.pendingAtLaunch.attempts : 0
+    this.deps.pending.write({ version, attempts })
+    this.log(`[updater] ${version} 等下次開啟程式時安裝(已試 ${attempts} 次)`)
   }
 
   private set (patch: Partial<UpdaterInfo>) {
@@ -182,14 +234,16 @@ export class UpdaterCore {
     if (enabled === this._autoUpdate) return
     this._autoUpdate = enabled
     this.applyFlags()
-    this.log(`[updater] autoUpdate=${String(enabled)} → autoDownload=${String(this.deps.updater.autoDownload)} autoInstallOnAppQuit=${String(this.deps.updater.autoInstallOnAppQuit)}`)
+    this.log(`[updater] autoUpdate=${String(enabled)} → autoDownload=${String(this.deps.updater.autoDownload)}`)
     this.set({})
+    this.syncPending()
     if (enabled && this._info.state === 'available') void this.download()
   }
 
   checkAtStartup () {
     if (this._checkedAtStartup) return
     this._checkedAtStartup = true
+    this.startupCheckAt = this.now()
     void this.check()
   }
 
@@ -249,16 +303,20 @@ export class UpdaterCore {
    * `autoUpdate` 開:「立即重啟並更新」= 靜默安裝後自動重新啟動(`quitAndInstall(true, true)`)。
    * `autoUpdate` 關:沿用手動流程,顯示安裝程式畫面(`quitAndInstall(false)`,裝完照 electron-updater 預設重新啟動)。
    */
-  install () {
-    if (this._info.state !== 'downloaded') return
+  install (): boolean {
+    // 上次因磁碟空間不足沒裝:檔案還在,清出空間後要能再按
+    const blockedBySpace = this._info.state === 'error' && this._info.errorKind === 'disk-space'
+    if (this._info.state !== 'downloaded' && !blockedBySpace) return false
     if (this.isDev) {
       // 開發模式下載的是 make-fake-update-feed 的假 exe:絕不執行(第 34 步起提醒視窗也能觸發安裝)
       this.log('[updater] 開發模式不執行安裝程式(假更新來源)')
-      return
+      return false
     }
+    if (this.blockedFromInstall()) return false
     const silent = this._autoUpdate
     this.log(`[updater] quitAndInstall(${silent ? 'silent, run after' : 'interactive'})`)
     if (silent) this.deps.updater.quitAndInstall(true, true)
     else this.deps.updater.quitAndInstall(false)
+    return true
   }
 }
