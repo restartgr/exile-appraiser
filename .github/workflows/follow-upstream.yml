@@ -1,0 +1,92 @@
+# 自用版:原作者發新版 → 取那一版 + 合併自己的改動 → 測試 → 打包 → 發到這個 fork 的 Releases。
+# 合併衝突或測試失敗時不發佈,app 停在上一個能用的版本。
+name: Follow upstream
+
+on:
+  schedule:
+    - cron: '17 */4 * * *' # 每 4 小時一次(UTC)
+  workflow_dispatch: # 也可以在 Actions 頁手動按
+
+permissions:
+  contents: write
+
+concurrency:
+  group: follow-upstream
+
+env:
+  UPSTREAM: Hsiung-Shao/exile-appraiser
+  MY_BRANCH: claude/laughing-rubin-btjcmo # 放自己改動的分支
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  check:
+    if: github.repository == 'restartgr/exile-appraiser'
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      needed: ${{ steps.check.outputs.needed }}
+    steps:
+      - id: check
+        run: |
+          tag=$(gh api "repos/$UPSTREAM/releases/latest" --jq .tag_name)
+          if ! [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Unexpected tag: $tag"; exit 1
+          fi
+          mine=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[].tag_name')
+          if grep -qxF "$tag" <<< "$mine"; then needed=false; else needed=true; fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "needed=$needed" >> "$GITHUB_OUTPUT"
+          echo "upstream=$tag needed=$needed"
+
+  release:
+    needs: check
+    if: needs.check.outputs.needed == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ needs.check.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.MY_BRANCH }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Merge my changes onto the upstream release
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          mine=$(git rev-parse HEAD)
+          git fetch --no-tags "https://github.com/$UPSTREAM.git" "refs/tags/$TAG"
+          git checkout --detach FETCH_HEAD
+          git merge --no-edit "$mine"
+          grep -q "owner: restartgr" main/electron-builder.yml
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+
+      - name: Package
+        run: npm run package
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Publish to this fork
+        run: |
+          v="${TAG#v}"
+          grep -qx "version: $v" main/dist/latest.yml
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --latest \
+            --title "$TAG (custom)" \
+            --notes "Unofficial build of https://github.com/$UPSTREAM/releases/tag/$TAG with a select-all button on the mod card." \
+            "main/dist/ExileAppraiser-Setup-$v.exe" \
+            "main/dist/ExileAppraiser-Setup-$v.exe.blockmap" \
+            "main/dist/ExileAppraiser-$v-portable.exe" \
+            main/dist/latest.yml
