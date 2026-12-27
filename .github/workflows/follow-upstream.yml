@@ -4,7 +4,7 @@ name: Follow upstream
 
 on:
   schedule:
-    - cron: '17 */4 * * *' # 每 4 小時一次(UTC)
+    - cron: '17 * * * *' # 每小時一次(GitHub 會延遲或漏跑,排密一點下次補上)
   workflow_dispatch: # 也可以在 Actions 頁手動按
 
 permissions:
