@@ -5,6 +5,7 @@ import {
   STAT_BY_REF,
   STAT_BY_MATCH_STR,
   StatBetter,
+  tidyLines,
   TRADE_STAT_BY_MATCH_STR,
 } from "@/assets/data";
 import type { StatMatcher, Stat, BaseType } from "@/assets/data";
@@ -29,6 +30,8 @@ export interface ParsedStat {
     min: number;
     max: number;
     option?: number;
+    /** exile-appraiser: 三個以上數值的詞綴,各 # 自己的數值(只給顯示用;查詢比的是平均 `value`) */
+    parts?: number[];
   };
   /** exile-appraiser: 符文詞綴「附加#至#」的下限(roll 只有平均;認插槽裡是哪顆符文時兩端都要對) */
   augmentFrom?: number;
@@ -246,7 +249,52 @@ function* _statPlaceholderGenerator(stat: string) {
   }
 }
 
+/**
+ * exile-appraiser(GitHub issue #151 #178 #215 #216):碑牌實機印的繁中與 GGPK 描述檔、台服交易站都不同,差別只有兩種:
+ * 數字兩側多空白(「增加 9(8-12)% 地圖內…」)、「地圖中」與「地圖內」互換。都換成另一種再比,不必逐條補 matcher。
+ * 只在其他方法都認不出來時才用,換完仍要逐字對得上。
+ */
+function* looseChineseForms(s: string): Generator<string> {
+  const tight = s
+    .replace(/(?<=[\u3400-\u9fff]) +(?=[+-]?\d)/g, "")
+    .replace(/(?<=[\d)%]) +(?=[\u3400-\u9fff])/g, "");
+  if (tight !== s) yield tight;
+  const swapped = tight.replace(/地圖([中內])/g, (_, c) =>
+    c === "中" ? "地圖內" : "地圖中",
+  );
+  if (swapped !== tight) yield swapped;
+  // 遊戲把「減少#%X」印成「X減少#%」(GitHub issue #225 祭祀碑牌):數值搬回句首再比
+  for (const s of new Set([tight, swapped])) {
+    const tail = /^([^\n]+?)((?:增加|減少)[+-]?[\d.]+(?:\([^()]*\))?%)$/.exec(s);
+    if (tail) yield tail[2] + tail[1];
+    // 「增加15%機率」=「增加有15%機率」(#231 深淵碑牌)、「的守護」=「的保護」(#229 發光蟲群)
+    const word = s
+      .replace(/(增加|減少)(?=[+-]?\d[^\n%]*%機率)/g, "$1有")
+      .replace(/的守護/g, "的保護");
+    if (word !== s) yield word;
+  }
+}
+
 export function tryParseTranslation(
+  stat: StatString,
+  modType: ModifierType,
+  itemCategory: ItemCategory | undefined,
+): ParsedStat | undefined {
+  const found = parseTranslation(stat, modType, itemCategory);
+  if (found) return found;
+  // exile-appraiser: 物品文字換行前後或頭尾多了空白 → 去掉再比(GitHub issue #222)
+  const tidy = tidyLines(stat.string);
+  if (tidy !== stat.string) {
+    const spaced = parseTranslation({ ...stat, string: tidy }, modType, itemCategory);
+    if (spaced) return spaced;
+  }
+  for (const string of looseChineseForms(tidy)) {
+    const loose = parseTranslation({ ...stat, string }, modType, itemCategory);
+    if (loose) return loose;
+  }
+}
+
+function parseTranslation(
   stat: StatString,
   modType: ModifierType,
   itemCategory: ItemCategory | undefined,
@@ -301,7 +349,7 @@ export function tryParseTranslation(
     const plain = stat.string.replace(/ ?\((?:\.\.\.)?\)/g, "");
     // 先查帶標記的進階寫法(索引的 \0 鍵;隨機基石「Vaal Pact(...)」不會落到獨立基石),再當成一般句
     for (const string of [`\0${plain}`, plain]) {
-      const found = tryParseTranslation(
+      const found = parseTranslation(
         { ...stat, string },
         modType,
         itemCategory,
@@ -466,6 +514,7 @@ function parseRoll(
     min: number;
     max: number;
     option?: number;
+    parts?: number[];
   } = {
     unscalable: stat.unscalable,
     legacy: legacyStatRolls || undefined,
@@ -478,19 +527,18 @@ function parseRoll(
       combination.values.map((stat) => stat.bounds?.max ?? stat.roll),
     ),
     option: found.matcher.value,
+    ...(combination.values.length > 2 && {
+      parts: combination.values.map((stat) => stat.roll),
+    }),
   };
   return roll;
 }
 
 export function getRollOrMinmaxAvg(values: number[]): number {
-  if (values.length === 4) {
-    return (values[0] + values[1] + values[2] + values[3]) / 4;
-  }
-  if (values.length === 2) {
-    return (values[0] + values[1]) / 2;
-  } else {
-    return values[0];
-  }
+  // exile-appraiser(2026-12-26,GitHub issue #214):上游三個數值只取第一個;交易站比的是全部的平均
+  // (匿名實測:元素之章 min 47 max 48 回的 10 件平均都在區間內;奧爾羅斯決心 50 / 200 / 10 在 85–88)
+  if (values.length < 2) return values[0];
+  return values.reduce((sum, value) => sum + value, 0) / values.length;
 }
 
 function trySecondaryParseTranslation(stat: string): ParsedStat | undefined {

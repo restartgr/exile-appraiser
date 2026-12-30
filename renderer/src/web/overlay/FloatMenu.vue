@@ -113,6 +113,12 @@
             <span class="fm-sw-state">{{ t(config[s.toggle!] ? 'ppz.menu.on' : 'ppz.menu.off') }}</span>
           </button>
         </div>
+        <!-- 選單開著 = overlay 可互動 → 祭祀價格清單可拖曳 -->
+        <div v-if="config.game === 'poe2' && config.realm !== 'tw' && config.ritualPricesEnabled" class="fm-card-row">
+          <span class="fm-sub" data-menu="ritual-list-hint">{{ t('ppz.menu.ritual_list_hint') }}</span>
+          <button type="button" class="fm-link" data-action="menu-ritual-list-reset" :disabled="!config.ritualListPos"
+            @click="config.ritualListPos = null">{{ t('ppz.menu.stash_card_reset') }}</button>
+        </div>
       </section>
 
       <!-- 2026-11-30 物價追蹤;2026-12-02 「全部」只列釘選(精簡)、「物價」膠囊是完整瀏覽 -->
@@ -330,7 +336,7 @@ const rateTick = shallowRef(0)
 const rateSubs = new Map<RateLimiter, () => void>()
 function liveLimiters (): RateLimiter[] {
   const l = config.game === 'poe2' ? poe2TradeSession(config.realm).limits : poe1TradeSession(config.realm).limits
-  return [...l.SEARCH, ...l.EXCHANGE, ...l.FETCH]
+  return [...l.SEARCH, ...l.FETCH]
 }
 function syncRateSubs () {
   const live = new Set(liveLimiters())

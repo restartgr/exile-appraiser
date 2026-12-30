@@ -1,4 +1,5 @@
 // exile-appraiser(WP-R2):符文塑形自動查價掃描迴圈。假時鐘 + 假擷取,不啟動 Electron、不送任何按鍵。
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { RuneshapeScanEvent } from '@ipc/types'
 import {
@@ -76,7 +77,7 @@ const VERTICAL_LINES: Line[] = [
   { text: '等 技 等 等 等', x: 1010, y: 300, w: 20, h: 280 }
 ]
 
-function harness (over: Partial<ScanConfig> = {}): Harness {
+function harness (over: Partial<ScanConfig> = {}, textLang?: () => 'zh' | 'en'): Harness {
   const clk = fakeClock()
   const cfg: ScanConfig = { enabled: true, game: 'poe2', region: { x: 0.5, y: 0.25, w: 0.25, h: 0.5 }, intervalMs: 1000, ...over }
   const env: ScanEnv = { overlay: true, gameActive: true, bounds: { x: 100, y: 50, width: 2000, height: 1000 } }
@@ -92,6 +93,7 @@ function harness (over: Partial<ScanConfig> = {}): Harness {
   const events: RuneshapeScanEvent[] = []
   const scan = new RuneshapeScan({
     clock: clk.clock,
+    textLang,
     config: () => cfg,
     env: () => env,
     ocrBusy: () => state.busy,
@@ -610,6 +612,93 @@ describe('沒開面板不出現徽章、兩列面板正常(2026-12-19 使用者�
     await h.clk.advance(11_000)
     expect(h.events.at(-1)).toMatchObject({ reason: 'rows' })
     expect(h.events.at(-1)!.rows).toHaveLength(2)
+  })
+})
+
+describe('英文面板只有兩列(2026-12-24 使用者截圖:標題是手寫字體、讀不準)', () => {
+  const FIX = JSON.parse(readFileSync(new URL('../../poe2/test/runeshape/fixtures/ocr/runeshape-two-rows-en-08.ocr.json', import.meta.url), 'utf8')) as { scale: number, lines: Line[], locate: { lines: Line[] } }
+  const full = FIX.lines.map(l => ({ text: l.text, x: l.x / FIX.scale, y: l.y / FIX.scale, w: l.w / FIX.scale, h: l.h / FIX.scale }))
+  const en = (over: Partial<ScanConfig> = {}) => {
+    const h = harness(over, () => 'en')
+    h.state.client = { w: 2020, h: 1080 }
+    return h
+  }
+  it('手動區域:送兩列', async () => {
+    const h = en({ region: { x: 0, y: 0, w: 1, h: 1 } })
+    h.state.lines = full
+    expect(await h.scan.tick()).toMatchObject({ kind: 'ocr', rows: 2, sent: 'rows' })
+    expect(h.events[0].rows.map(r => r.text)).toEqual(["lx Craiceann's Rune of Recovery", "lx Craiceann's Rune of Warding"])
+  })
+  it('自動定位:×1 只有一列讀到 `1x` 也框得到面板,標題在框外 → 多讀一次標題後送兩列', async () => {
+    const h = en({ region: null })
+    h.state.locateLines = FIX.locate.lines
+    h.state.lines = full
+    expect(await h.scan.tick()).toMatchObject({ kind: 'ocr', mode: 'auto', rows: 2, sent: 'rows' })
+    expect(h.events[0].rows).toHaveLength(2)
+  })
+  it.each([['手動區域', { x: 0, y: 0, w: 1, h: 1 }], ['自動定位', null]] as const)('%s:辨識語言是繁中讀不到 → 切成英文,畫面沒變也重新辨識、送兩列', async (_n, region) => {
+    let lang: 'zh' | 'en' = 'zh'
+    const h = harness({ region }, () => lang)
+    h.state.client = { w: 2020, h: 1080 }
+    h.state.lines = [] // 繁中語言包讀這張截圖:手動區域 0 行
+    h.state.locateLines = FIX.locate.lines
+    for (let i = 0; i < 6; i++) { await h.scan.tick(); await h.clk.advance(LOCATE_INTERVAL_MS) }
+    expect(h.events.filter(e => e.rows.length)).toEqual([])
+    lang = 'en'
+    h.state.lines = full
+    h.scan.ocrLangChanged()
+    await h.clk.advance(LOCATE_INTERVAL_MS)
+    await h.scan.tick()
+    expect(h.events.at(-1)).toMatchObject({ reason: 'rows' })
+    expect(h.events.at(-1)!.rows.map(r => r.text)).toEqual(["lx Craiceann's Rune of Recovery", "lx Craiceann's Rune of Warding"])
+  })
+  /** 不是面板、但一行 `2x …` 旁邊剛好有右緣對齊的字 */
+  const FAKE: Line[] = [{ text: '2x Exalted Orb', x: 900, y: 700, w: 200, h: 20 }, { text: 'Orb of Alchemy', x: 900, y: 760, w: 200, h: 20 }]
+  it('框到別的東西 → 放大後不是面板就立刻放掉,之後的面板照樣找得到;一直是假的就照退避拉長', async () => {
+    const h = en({ region: null })
+    h.state.locateLines = FAKE
+    h.state.lines = FAKE
+    expect(await h.scan.tick()).toMatchObject({ kind: 'ocr', mode: 'auto', rows: 0 })
+    expect(h.scan.snapshot().autoRegion).toBeFalsy()
+    expect(await h.scan.tick()).toMatchObject({ kind: 'locate-wait' })
+    const before = h.state.ocrs
+    h.state.locateLines = FIX.locate.lines
+    h.state.lines = full
+    h.state.frame = fp(90)
+    await h.clk.advance(LOCATE_INTERVAL_MS)
+    expect(await h.scan.tick()).toMatchObject({ kind: 'ocr', rows: 2, sent: 'rows' })
+    expect(h.state.ocrs).toBeGreaterThan(before)
+  })
+  it('假目標一直在畫面上(背景一直在動)60 秒:辨識次數不會每秒一次', async () => {
+    const h = en({ region: null })
+    h.state.locateLines = FAKE
+    h.state.lines = FAKE
+    for (let i = 0; i < 60; i++) {
+      h.state.frame = fp(10 + (i % 2) * 3)
+      await h.scan.tick()
+      await h.clk.advance(1000)
+    }
+    expect(h.state.ocrs).toBeLessThan(40)
+    expect(h.events.every(e => e.kind !== 'rows')).toBe(true)
+  })
+  it('已經有框時,證據不足的重新定位不換掉原本的框', async () => {
+    const h = en({ region: null })
+    const three = [...full, { text: '1x Exalted Orb', x: 400, y: 260, w: 136, h: 20 }]
+    h.state.locateLines = [{ text: '1x Exalted Orb', x: 400, y: 260, w: 136, h: 20 }, ...FIX.locate.lines, { text: '1x Regal Orb', x: 400, y: 308, w: 136, h: 20 }]
+    h.state.lines = three
+    expect(await h.scan.tick()).toMatchObject({ kind: 'ocr', sent: 'rows' })
+    const region = h.scan.snapshot().autoRegion
+    h.state.locateLines = FIX.locate.lines
+    h.state.frame = fp(90)
+    await h.clk.advance(AUTO_REFRESH_MS)
+    expect(await h.scan.tick()).toMatchObject({ kind: 'ocr' })
+    expect(h.scan.snapshot().autoRegion).toEqual(region)
+  })
+  it('同樣兩列但上方沒有標題 → 不是面板', async () => {
+    const h = en({ region: { x: 0, y: 0, w: 1, h: 1 } })
+    h.state.lines = full.filter(l => !l.text.startsWith('RGoeshape'))
+    expect(await h.scan.tick()).toMatchObject({ kind: 'ocr', rows: 0 })
+    expect(h.events).toEqual([])
   })
 })
 

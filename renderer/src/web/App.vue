@@ -199,6 +199,8 @@
     <runeshape-prices v-if="isOverlay" />
     <!-- PoE1 倉庫價格疊層(碎片頁「一般」;呈現照符文徽章)。懸浮選單開著 = overlay 可互動 → 本頁價值卡可拖曳(H2) -->
     <stash-prices v-if="isOverlay" :interactive="floatMenuOpen" />
+    <!-- PoE2 祭祀面板(恩賜之物)價格徽章 -->
+    <ritual-prices v-if="isOverlay" :interactive="floatMenuOpen" />
     <!-- 2026-11-09:計時器(移植 APT 碼表;懸浮選單開著時可拖曳、按按鈕) -->
     <timer-widget v-if="isOverlay" :interactive="floatMenuOpen" />
     <!-- 2026-12-06 章節助手(只 PoE1;顯示條件在元件內) -->
@@ -207,6 +209,8 @@
     <map-check-layer v-if="isOverlay && mapCheckItem" :item="mapCheckItem" :side="mapCheckSide" :item-key="mapCheckSeq" />
     <!-- WP-S2:在遊戲畫面上框選 OCR 區域(開著時忽略背景點擊) -->
     <ocr-region-picker v-if="isOverlay" />
+    <!-- 2026-12-27:回報前發現不是最新版 → 請先更新(查價面板 / 設定收起時一起收) -->
+    <report-update-dialog v-if="panelVisible || settingsVisible" />
   </div>
 </template>
 
@@ -241,11 +245,14 @@ import { TRADE_PATHS } from '@exile-appraiser/core/realm'
 import UiErrorBox from '@/web/ui/UiErrorBox.vue'
 import ErrorBoundary from './ui/ErrorBoundary.vue'
 import BgLayer from './ui/BgLayer.vue'
+import ReportUpdateDialog from './ui/ReportUpdateDialog.vue'
+import { reportGate } from './report-gate'
 import SettingsWindow from './settings/SettingsWindow.vue'
 import OcrBadges from './overlay/OcrBadges.vue'
 import OcrRegionPicker from './overlay/OcrRegionPicker.vue'
 import RuneshapePrices from './overlay/RuneshapePrices.vue'
 import StashPrices from './overlay/StashPrices.vue'
+import RitualPrices from './overlay/RitualPrices.vue'
 import RegexBookmarkBar from './regex/RegexBookmarkBar.vue'
 import RegexQuickPanel from './regex/RegexQuickPanel.vue'
 import FloatMenu from './overlay/FloatMenu.vue'
@@ -279,7 +286,7 @@ const PANEL_WIDTH_EM = 28.75
 const LEGACY_FS_SCALE = 1.23
 
 export default defineComponent({
-  components: { UiErrorBox, ErrorBoundary, BgLayer, SettingsWindow, OcrBadges, OcrRegionPicker, RuneshapePrices, StashPrices, RegexBookmarkBar, RegexQuickPanel, FloatMenu, TimerWidget, GuideCard, MapCheckLayer, DustValue, RateBoxes },
+  components: { UiErrorBox, ErrorBoundary, BgLayer, ReportUpdateDialog, SettingsWindow, OcrBadges, OcrRegionPicker, RuneshapePrices, StashPrices, RitualPrices, RegexBookmarkBar, RegexQuickPanel, FloatMenu, TimerWidget, GuideCard, MapCheckLayer, DustValue, RateBoxes },
   setup () {
     const { t, te } = useI18n()
     const leagues = useLeagues()
@@ -695,9 +702,13 @@ export default defineComponent({
       console.log(`[app] 已切換到 ${game}`)
     })
 
+    // 面板與設定都收起 → 對話框不留到下次打開
+    watch(() => panelVisible.value || settingsVisible.value, (v) => { if (!v) reportGate.value = null })
     watch(reportStatus, (s) => {
-      if (!s) return
-      const text = s.kind === 'url'
+      if (!s) { reportNotice.value = null; return }
+      const text = s.kind === 'checking'
+        ? t('ppz.report.checking')
+        : s.kind === 'url'
         ? t('ppz.report.opened')
         : s.kind === 'clipboard'
           ? t('ppz.report.clipboard')

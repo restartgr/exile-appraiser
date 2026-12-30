@@ -112,6 +112,10 @@ export interface HostConfigForMain {
   hotkeyRuneshapeToggle: string
   /** PoE1 倉庫價格疊層(碎片頁三子頁;預設開;只在 PoE1 + overlay 有作用)。舊 renderer 沒有這欄 = 開 */
   stashPricesEnabled?: boolean
+  /** PoE2 祭祀面板價格(預設開) */
+  ritualPricesEnabled?: boolean
+  /** 祭祀面板區域(client 比例);null / 省略 = 自動找 */
+  ritualRegion?: OcrRegion | null
   /** PoE1 倉庫價格疊層掃描間隔(ms,100–3000,預設 1000) */
   stashPricesIntervalMs?: number
   /** PoE1 倉庫價格疊層搜尋區域(client 比例;倉庫格子大概範圍,只當擬合的先驗;null / 省略 = 預設倉庫面板區,舊版按鈕列區域也當預設) */
@@ -124,6 +128,8 @@ export interface HostConfigForMain {
   realm?: 'intl' | 'tw'
   /** 2026-10-01:框選符文塑形面板區域的熱鍵(預設空 = 不註冊;註冊條件同 `hotkeyOcrRegion`:overlay + PoE2 + 遊戲前景)。 */
   hotkeyRuneshapeRegion?: string
+  /** 2026-12-28:PoE2 祭祀面板重新辨識(預設空) */
+  hotkeyRitualRefresh?: string
   /** 2026-10-14:PoE1 倉庫價格暫停 / 繼續熱鍵(預設空 = 不註冊;overlay + PoE1 就註冊,功能關著時按下 = 啟動)。 */
   hotkeyStashToggle?: string
   /** 2026-10-14:框選倉庫 OCR 區域的熱鍵(預設空 = 不註冊;overlay + PoE1 才註冊)。 */
@@ -291,7 +297,7 @@ export interface RuneshapeTimings {
   diffMs: number
   /** 前處理 + OCR + 傳輸(wall clock) */
   ocrWallMs?: number
-  /** OCR 本身(PowerShell 行程內量測) */
+  /** OCR 本身(子行程內量測) */
   ocrMs?: number
   totalMs: number
   /** 差分結果(平均絕對差 0–255、變動像素比例 0–1);沒有基準時省略 */
@@ -300,7 +306,7 @@ export interface RuneshapeTimings {
   mode?: 'manual' | 'auto'
   /** 這次有跑自動定位(整個 client ×1 OCR)時的 wall clock */
   locateMs?: number
-  /** WinRT 把區域當成直書 → 改走 ×1 定位 + 裁切重辨識 */
+  /** 把區域當成直書 → 改走 ×1 定位 + 裁切重辨識 */
   retry?: 'vertical'
   /** 有詞綴行漏讀數字 → 同一區域 ×1 補讀了幾行(GitHub issue #121) */
   reread?: number
@@ -363,6 +369,21 @@ export interface StashScanEvent {
 export interface StashCursorEvent {
   refName: string | null
 }
+/** PoE2 祭祀面板價格:`ritual-scan-result`(main `ocr/ritual-scan.ts`;main → overlay;**不送瀏覽器預覽**) */
+export interface RitualScanEvent {
+  seq: number
+  ts: number
+  reason: 'show' | 'hide'
+  client: { w: number, h: number }
+  /** 每件獎勵的位置(client 實體像素)與可能的物品(英文 refName;灰色圖示分不出顏色時有好幾個) */
+  rewards: Array<{ x: number, y: number, w: number, h: number, items: string[], unique: boolean }>
+  /** 整片獎勵格(client 實體像素;清單放在它旁邊) */
+  panel?: { x: number, y: number, w: number, h: number }
+  /** 游標停在第幾件(遊戲說明框開著 → 只留那一件);沒有 = null */
+  hover: number | null
+  /** 要重讀畫面 → 暫時收起徽章 */
+  peek?: boolean
+}
 /** 設定頁狀態列(`stash-stats`) */
 export interface StashStats {
   /** 最近一次被擋下的原因;null = 正在掃描 */
@@ -390,7 +411,7 @@ export type StashDumpResult = { ok: true, file: string } | { ok: false, reason: 
  */
 export interface ScanMaskReport {
   /** 2026-11-09:`timer` = 計時器(可拖到 OCR 區域上;只有外框,沒有 seq / ack) */
-  source: 'reveal' | 'rune' | 'stash' | 'timer' | 'guide'
+  source: 'reveal' | 'rune' | 'stash' | 'ritual' | 'timer' | 'guide'
   /** 這份反映到哪一個掃描事件為止(`PanelScanEvent.seq`,ack;main 送出 rows 後等它才擷取下一張);純外觀變動可省略 */
   seq?: number
   /** overlay 視窗的 CSS 大小(`innerWidth` / `innerHeight`;main 以 client.w / innerWidth 換算成 client 實體像素) */
@@ -442,6 +463,8 @@ export interface OverlayContentState {
   map?: boolean
   /** 2026-12-06:章節助手小卡(舊 renderer 沒有這欄 = false) */
   guide?: boolean
+  /** PoE2 祭祀面板價格 */
+  ritual?: boolean
 }
 
 /** WP-R2:設定頁顯示的掃描統計(`runeshape-stats`)。 */
@@ -496,8 +519,8 @@ export interface OcrRevealLine {
 /** `ocrRevealAvailable()` 的結果(設定頁顯示)。 */
 export type OcrAvailability =
   | { ok: true, lang: string, langs: string[] }
-  /** `lang`(第 22 步)= 想用的語言包(`zh-Hant-TW` / `en-US`,跟著客戶端語言);舊 main 沒有 */
-  | { ok: false, error: string, lang?: string, langs?: string[], message?: string }
+  /** `reason: 'model-load'` = 內建辨識起不來(檔案被防毒刪除 / 封鎖等) */
+  | { ok: false, error: string, lang?: string, message?: string, reason?: 'model-load' }
 
 /** `host-config` 的回傳 = main `Shortcuts.updateActions` 的熱鍵註冊結果(設定頁「熱鍵與視窗」顯示)。 */
 export interface HotkeyRegistration {
@@ -701,7 +724,7 @@ export interface HostApi {
   onRevealScanResult?: (cb: (e: RevealScanEvent) => void) => () => void
   /** 褻瀆自動辨識統計(設定頁);預覽端回 undefined。 */
   revealStats?: () => Promise<RuneshapeStats | undefined>
-  /** WP-S:Windows OCR 繁中語言包是否可用(會視需要啟動 OCR 行程;瀏覽器預覽端回 undefined)。 */
+  /** WP-S:內建辨識是否可用(會視需要啟動 OCR 行程;瀏覽器預覽端回 undefined)。 */
   ocrRevealAvailable: () => Promise<OcrAvailability | undefined>
   /** WP-S2:overlay 取得焦點(可點擊;main `assertOverlayActive`)。框選層開啟時呼叫;預覽端 no-op。 */
   overlayActivate: () => Promise<void>
@@ -755,6 +778,7 @@ export interface HostApi {
   onStashScanResult?: (cb: (e: StashScanEvent) => void) => () => void
   /** PoE1 倉庫價格疊層:游標停在哪一格(只有 overlay 會收到) */
   onStashCursor?: (cb: (e: StashCursorEvent) => void) => () => void
+  onRitualScanResult?: (cb: (e: RitualScanEvent) => void) => () => void
   /** PoE1 倉庫價格疊層統計(設定頁);預覽端回 undefined */
   stashStats?: () => Promise<StashStats | undefined>
   /** 除錯:下一次倉庫擷取存成 PNG + JSON(userData/logs);預覽 shim 沒有(`preview: false`) */

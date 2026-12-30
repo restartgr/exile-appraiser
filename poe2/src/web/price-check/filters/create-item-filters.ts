@@ -2,13 +2,14 @@ import type { ItemFilters } from "./interfaces";
 import { ParsedItem, ItemCategory, ItemRarity } from "@/parser";
 import { tradeTag } from "../trade/common";
 import { ModifierType } from "@/parser/modifiers";
-import { BaseType, ITEM_BY_REF } from "@/assets/data";
+import { AUGMENT_DATA_BY_TRADE_ID, BaseType, ITEM_BY_REF } from "@/assets/data";
 import { CATEGORY_TO_TRADE_ID } from "../trade/pathofexile-trade";
 import { ARMOUR, GEM, WEAPON } from "@/parser/meta";
 // exile-appraiser: 2026-10-15 魔法 / 稀有底材預設查 type
 import { ACCESSORY } from "@/parser/meta";
 import { maxUsefulItemLevel } from "./common";
 import { itemAllowsMechanism } from "./mechanism-toggle";
+import { rarityChoices } from "@exile-appraiser/core/games/rarity-choice";
 
 export const SPECIAL_SUPPORT_GEM = [
   "Empower Support",
@@ -24,8 +25,8 @@ const CATEGORIES_WITH_USEFUL_QUALITY = new Set([
   ...ARMOUR,
 ]);
 
-/** 只有魔法 / 傳奇的種類不會有破裂(破裂石要稀有物品) */
-const NEVER_FRACTURED = new Set<ItemCategory | undefined>([
+/** 只有魔法 / 傳奇的種類:沒有稀有版本,也不會有破裂(破裂石要稀有物品) */
+const NEVER_RARE = new Set<ItemCategory | undefined>([
   ItemCategory.Flask,
   ItemCategory.Charm,
   ItemCategory.Relic,
@@ -81,14 +82,11 @@ export function createFilters(
     };
     return filters;
   }
-  if (item.stackSize || tradeTag(item)) {
+  // exile-appraiser(2026-12-24): 不查以物易物 → 不能堆疊的不顯示「庫存」條件(上游看 tradeTag)
+  if (item.stackSize) {
     filters.stackSize = {
-      value: item.stackSize?.value || 1,
-      disabled: !(
-        item.stackSize &&
-        item.stackSize.value > 1 &&
-        opts.activateStockFilter
-      ),
+      value: item.stackSize.value || 1,
+      disabled: !(item.stackSize.value > 1 && opts.activateStockFilter),
     };
   }
   if (item.category === ItemCategory.Invitation) {
@@ -286,6 +284,9 @@ export function createFilters(
           item.augmentSockets.current <= item.augmentSockets.normal &&
           !item.isCorrupted,
       };
+      // exile-appraiser: 2026-12-28 使用者回報:交易站的「可增幅插槽」不算插槽綁定的格子(「可骰毀滅詞綴」的核心等),
+      // 這種物品用它查會漏掉大半(實測兩洞 254 筆,用總增幅插槽 1005 筆)
+      if (hasSocketBoundAugment(item)) filters.augmentSockets.total = true;
     }
   }
   if (!filters.itemEditorSelection) {
@@ -340,6 +341,8 @@ export function createFilters(
   } else if (
     item.rarity === ItemRarity.Normal &&
     item.info.refName !== "Idol of Estazunti" &&
+    // exile-appraiser(2026-12-24): 有兌換代碼的(血禍碎片等)交易站不算「普通」,帶了就 0 筆(實測遠古危機碎片 392 → 0)
+    !tradeTag(item) &&
     opts.exact
   ) {
     // Since chance orbs only work on normal items
@@ -365,6 +368,21 @@ export function createFilters(
     };
   }
 
+  // exile-appraiser: 2026-12-25 GitHub issue #210:稀有度可改選(預設值照上游);有兌換代碼的「普通」物品(碎片等)沒有稀有度可選
+  if (
+    filters.rarity &&
+    (item.rarity !== ItemRarity.Normal || filters.rarity.value === "normal")
+  ) {
+    filters.rarity.choices = rarityChoices(
+      item.category === ItemCategory.Relic ||
+        item.category === ItemCategory.AssassinCoin
+        ? "magic-only"
+        : NEVER_RARE.has(item.category)
+          ? "no-rare"
+          : "any",
+    );
+  }
+
   if (item.isMirrored) {
     filters.mirrored = { disabled: false };
   }
@@ -377,7 +395,7 @@ export function createFilters(
   const canFracture =
     itemAllowsMechanism(item) &&
     item.info.craftable != null &&
-    !NEVER_FRACTURED.has(item.category);
+    !NEVER_RARE.has(item.category);
   if (!item.isFractured && opts.exact) {
     filters.fractured = { value: false, selectable: canFracture };
   } else if (canFracture) {
@@ -724,4 +742,19 @@ function ceilToBracket(value: number, brackets: readonly number[]) {
     }
   }
   return prev;
+}
+
+/** 看符文詞綴本身,不看認出的是哪顆:有詞綴認不出時 augments 會是空的 */
+function hasSocketBoundAugment(item: ParsedItem): boolean {
+  return item.statsByType.some(
+    (calc) =>
+      calc.type === ModifierType.Augment &&
+      (calc.stat.trade.ids?.[ModifierType.Augment] ?? []).some((id) =>
+        AUGMENT_DATA_BY_TRADE_ID[id]?.every((aug) =>
+          ITEM_BY_REF("ITEM", aug.refName)?.[0].augment?.some(
+            (effect) => effect.socketBound,
+          ),
+        ),
+      ),
+  );
 }

@@ -2,6 +2,7 @@ import { BaseType } from "@/assets/data";
 import type { ItemInfluence, ItemCategory } from "@/parser";
 import type { StatCalculated } from "@/parser/modifiers";
 import type { ParsedItem } from "@/parser/ParsedItem";
+import type { RarityFilter } from "@exile-appraiser/core/games/rarity-choice";
 
 export interface FilterPreset {
   id: string;
@@ -31,13 +32,13 @@ export interface ItemFilters {
     value?: string;
     trade: string;
   };
-  rarity?: {
-    value: string;
-  };
+  // exile-appraiser: 2026-12-25 GitHub issue #210:可改選稀有度(`choices` = 選單的選項)
+  rarity?: RarityFilter;
   socketNumber?: FilterNumeric;
   linkedSockets?: FilterNumeric;
   whiteSockets?: FilterNumeric;
-  augmentSockets?: FilterNumeric;
+  // exile-appraiser: 2026-12-28 `total` = 有插槽綁定(拔不起來)的增幅 → 查總增幅插槽,見 create-item-filters.ts
+  augmentSockets?: FilterNumeric & { total?: true };
   itemEditorSelection?: { disabled: boolean; editing: boolean; value: string };
   corrupted?: {
     value: boolean;
@@ -122,6 +123,8 @@ export interface FilterDropdown {
 
 export interface StatFilterRoll {
   value: number;
+  /** exile-appraiser: 三個以上數值的詞綴,條件列各 # 顯示自己的數值(查詢與輸入框仍是平均 `value`) */
+  parts?: number[];
   min: number | "" | undefined; // NOTE: mutable in UI
   max: number | "" | undefined; // NOTE: mutable in UI
   default: { min: number; max: number };
@@ -187,7 +190,6 @@ export const _INTERNAL_TRADE_IDS = [
   "item.has_elemental_lightning_affix",
   // KEEP above in order and as 12-15
   "item.reload_time",
-  "item.rarity_magic",
   "item.map_revives",
   "item.map_pack_size",
   "item.map_drop_chance",

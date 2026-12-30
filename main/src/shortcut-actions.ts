@@ -13,6 +13,8 @@ export interface ShortcutAction {
   | { type: 'copy-item', focusOverlay: boolean, target?: ItemTextTarget } | { type: 'toggle-overlay' } | { type: 'ocr-reveal' } | { type: 'ocr-region' } | { type: 'runeshape-toggle' }
   /** 2026-10-01:框選符文塑形面板區域(renderer 開同一個框選層,target = runeshape) */
   | { type: 'runeshape-region' }
+  /** 2026-12-28:PoE2 祭祀面板重新辨識;不送按鍵 */
+  | { type: 'ritual-refresh' }
   /** 2026-10-14:PoE1 倉庫價格暫停 / 繼續、框選倉庫 OCR 區域(renderer 開框選層,target = stash);兩者都不送按鍵 */
   | { type: 'stash-toggle' } | { type: 'stash-region' }
   /** 2026-10-01(移植 APT):聊天指令 / 倉庫搜尋 —— 會對遊戲送出按鍵(main/src/text-box.ts) */
@@ -59,14 +61,14 @@ export function normalizeHotkey (hotkey: string): string {
 }
 
 type ActionCfg = Pick<HostConfigForMain, 'hotkey' | 'hotkeyHold' | 'hotkeyLocked' | 'overlayKey' | 'game' | 'hotkeyOcrReveal' | 'hotkeyOcrRegion'> &
-  Partial<Pick<HostConfigForMain, 'runeshapeEnabled' | 'hotkeyRuneshapeToggle' | 'hotkeyRuneshapeRegion' | 'revealAutoEnabled' | 'commands' | 'stashSearch' |
+  Partial<Pick<HostConfigForMain, 'runeshapeEnabled' | 'hotkeyRuneshapeToggle' | 'hotkeyRuneshapeRegion' | 'hotkeyRitualRefresh' | 'ritualPricesEnabled' | 'revealAutoEnabled' | 'commands' | 'stashSearch' |
   'hotkeyRegexQuick' | 'regexBookmarkHotkeys' | 'hotkeyStashToggle' | 'hotkeyStashRegion' | 'stashPricesEnabled' |
   'hotkeyPoedb' | 'hotkeyWiki' | 'hotkeyMapCheck' | 'hotkeyTimerToggle' | 'hotkeyTimerReset' | 'timerDisplay' | 'hotkeyTimerPause' | 'hotkeyTimerUndo' | 'hotkeyTimerSkip' |
   'campaignGuide' | 'hotkeyGuidePrev' | 'hotkeyGuideNext' | 'hotkeyGuideToggle'>>
 
 /**
  * 依設定組出要註冊的熱鍵(先到先得;空字串 / 重複 / 遊戲保留的不註冊)。
- * - 遊戲保留鍵(`ipc/reserved-hotkeys.ts`:Ctrl+C/V/A/F、Ctrl+Enter、Home、Delete、Enter、方向鍵、PoE2 的 Ctrl+Alt+C)一律不註冊
+ * - 遊戲保留鍵(`ipc/reserved-hotkeys.ts`:Ctrl+C/V/A/F、Ctrl+Enter、Home、Delete、Enter、方向鍵、Ctrl+Alt+C)一律不註冊
  *   (APT 同規則;聊天指令會送出這些鍵,註冊了會觸發自己)。
  * - 聊天指令(`paste-in-chat`)與倉庫搜尋(`stash-search`):兩個遊戲都有,**只在 overlay 模式**(熱鍵只在遊戲前景時註冊;
  *   window 模式熱鍵一律註冊,會把字打進別的程式)。文字空白的不註冊。
@@ -132,6 +134,10 @@ export function buildShortcutActions (cfg: ActionCfg, mode: WindowMode): Shortcu
       if (cfg.hotkeyRuneshapeRegion) {
         actions.push({ shortcut: normalizeHotkey(cfg.hotkeyRuneshapeRegion), keepModKeys: false, action: { type: 'runeshape-region' } })
       }
+      // 2026-12-28:祭祀面板重新辨識(功能開著才註冊)
+      if (cfg.hotkeyRitualRefresh && cfg.ritualPricesEnabled !== false) {
+        actions.push({ shortcut: normalizeHotkey(cfg.hotkeyRitualRefresh), keepModKeys: false, action: { type: 'ritual-refresh' } })
+      }
     } else {
       // 2026-10-14:PoE1 倉庫價格(暫停熱鍵只在功能開著時註冊;框選不看)
       if (cfg.hotkeyStashToggle) {
@@ -195,26 +201,12 @@ export function regexBookmarkHotkeysFor (cfg: Pick<ActionCfg, 'game' | 'regexBoo
 export function reservedShortcuts (cfg: ActionCfg): string[] {
   const all = [
     mergeTwoHotkeys(normalizeHotkey(cfg.hotkeyHold), normalizeHotkey(cfg.hotkey)), cfg.hotkeyLocked, cfg.overlayKey, cfg.hotkeyOcrReveal, cfg.hotkeyOcrRegion,
-    cfg.hotkeyRuneshapeToggle ?? '', cfg.hotkeyRuneshapeRegion ?? '', cfg.hotkeyStashToggle ?? '', cfg.hotkeyStashRegion ?? '', ...(cfg.commands ?? []).map(c => c?.hotkey ?? ''), ...(cfg.stashSearch ?? []).map(s => s?.hotkey ?? ''),
+    cfg.hotkeyRuneshapeToggle ?? '', cfg.hotkeyRuneshapeRegion ?? '', cfg.hotkeyRitualRefresh ?? '', cfg.hotkeyStashToggle ?? '', cfg.hotkeyStashRegion ?? '', ...(cfg.commands ?? []).map(c => c?.hotkey ?? ''), ...(cfg.stashSearch ?? []).map(s => s?.hotkey ?? ''),
     cfg.hotkeyRegexQuick ?? '', ...regexBookmarkHotkeysFor(cfg).map(b => b.hotkey),
     cfg.hotkeyPoedb ?? '', cfg.hotkeyWiki ?? '', cfg.hotkeyMapCheck ?? '', cfg.hotkeyTimerToggle ?? '', cfg.hotkeyTimerReset ?? '',
     cfg.hotkeyTimerPause ?? '', cfg.hotkeyTimerUndo ?? '', cfg.hotkeyTimerSkip ?? '', cfg.hotkeyGuidePrev ?? '', cfg.hotkeyGuideNext ?? '', cfg.hotkeyGuideToggle ?? ''
   ]
   return [...new Set(all.filter(Boolean).map(k => normalizeHotkey(k)).filter(isGameReservedHotkey))]
-}
-
-/**
- * 依序按下複製鍵 `combo` 時會不會湊成已註冊的熱鍵(`heldMods` = 使用者仍按著的修飾鍵)。回傳被湊成的熱鍵,沒有 → null。
- * 例:遊戲的顯示進階詞綴鍵設成 F8,而 Ctrl + F8 是本程式的熱鍵。
- */
-export function ownShortcutHitBy (combo: string, heldMods: string[], actions: ShortcutAction[]): string | null {
-  const keys = combo.split(' + ')
-  const mods = [...heldMods, ...keys.filter(isModKey)]
-  for (const key of keys.filter(k => !isModKey(k))) {
-    const pressed = hotkeyToString([...mods, key])
-    if (actions.some(a => a.shortcut === pressed)) return pressed
-  }
-  return null
 }
 
 /** 兩份動作清單(熱鍵字串 + 動作內容 + keepModKeys)完全相同 → true。設定頁每打一個字都會送 host-config,相同就不必重註冊全域熱鍵。 */

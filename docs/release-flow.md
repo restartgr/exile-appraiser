@@ -24,7 +24,7 @@
 1. 改 root、`main/package.json` 與各 workspace 的 `version`(`0.x.y` 語意版號:新功能升 minor、只有修正升 patch;見 CLAUDE.md 規則 4)
    → `npm run check-user-agent`(以實際 UA 打 GGG,必須全 200)。更新說明寫 `docs/release-notes/v<version>.md`(`--notes-file` 用它)。
 2. `npm test`、`npm run typecheck` 全綠。
-3. `npm run package` → 產物在 `main/dist/`(electron-builder 預設輸出目錄,`-p never` 不會上傳):
+3. `npm run package`(先編譯內建辨識模組:要 Rust 1.95 + Visual Studio C++,第一次約 2 分鐘)→ 產物在 `main/dist/`(electron-builder 預設輸出目錄,`-p never` 不會上傳):
    - `ExileAppraiser-Setup-<version>.exe`(nsis,可就地更新)
    - `ExileAppraiser-Setup-<version>.exe.blockmap`(差分下載用)
    - `latest.yml`(electron-updater 讀的版本資訊;`path` 指向 Setup.exe,檔名必須與上傳的資產名一致)
@@ -102,6 +102,17 @@
 - **v0.8.5**(2026-12-21):符文徽章價格改走官方通貨交易所上 1 小時成交均價(沒有成交才 poe.ninja,`overlay/rune-price.ts`)、四個任務符文標「不可交易」、面板剛展開時讀漏 / 讀壞的列在畫面穩定後換倍率複查(`refineRuneRows` / `reportUnread`)、濾掉同高度碎字、自動定位框到標題;PoE2 issue #172(規則 P28 天賦名選項 6 個、空括號「()」容錯);手把熱鍵(`main/src/gamepad.ts` XInput + DS4 / DualSense 原生 HID + 設定 › 熱鍵 `GamepadCard.vue` + 介面操控 `web/gamepad-nav.ts`)、PoE2 符文選單(選了直接放進空插槽、儲存回饋、中文字串 `ppz.augment.*`)、物品縮圖替代圖(`ui/item-icon.ts`)。更新說明 `docs/release-notes/v0.8.5.md`。
 - **v0.9.0**(2026-12-23):章節助手待辦自動打勾(讀 Client.txt,`core/src/campaign/{todo,chars}.ts`)+ 每個角色各一份 + 簡易 / 縮成一行、PoE2 六章地圖用遊戲原本的世界地圖(`sync-campaign-maps-poe2.mjs`)、第 5、6 章流程與寶石等級、整件物品是否破裂(兩代)、掛單標詞綴條件數(#181);自動更新改在下次開啟時安裝、安裝中斷補裝、捷徑修復、設定檔備份、熱鍵補註冊、更新視窗不影響遊戲;PoE2 issue #178 #179 #180 #182、碑牌固定詞綴預設勾選、倉庫綢帶頁位置、褻瀆小數點、7 天走勢單位;含新功能,升 minor。#172 #176 在 v0.8.5 已修、#174 是截圖軟體撞複製鍵(熱鍵頁加說明)、#177 物品等級條件不再封頂(PoE2 長杖 / 法杖 81、其他 82,PoE1 86),兩代都直接用物品的等級(使用者裁定)。更新說明 `docs/release-notes/v0.9.0.md`。
 - **v0.9.1**(2026-12-24):PoE2 1.0.1.1(GGPK / 交易站 / 褻瀆階級表)、issue #184–#201、符文效果整張由 GGPK 重建 + 插槽辨識(規則 P37)、其他新規則 P30 / P31 / P34–P36、台服通貨交易所均價(`webtw.poecdn.com`)、條件列照物品上印的字顯示(兩代);#186–#192 #196 #199–#201 只補樣本測試
+- **v0.9.2**(2026-12-25):任何查價都不查以物易物(兩代 + 符文自動查市集,一律 `/search` 即刻購買;通貨交易所物品掛單區說明原因 / 線上賣家提醒假低價,`price-panel/listing-hint.ts`)、符文徽章價格來源可選通貨交易所或 poe.ninja(`runeshapePriceSource`)、英文符文面板只有兩列也認得、PoE2「庫存」條件送出 `misc_filters.stack_size`。更新說明 `docs/release-notes/v0.9.2.md`。
+- **v0.9.3**(2026-12-25):PoE2 查價只送 `Ctrl + C`(不再送 Alt,不撞 QQ 截圖等的 `Ctrl + Alt + C`;`Shortcuts.ts` `COPY_KEYS`)、查價條件可選稀有度(issue #210,`RarityPicker.vue`);#203–#206 #208 #209 #211 只補樣本測試。含小型新功能,版號由使用者指定。更新說明 `docs/release-notes/v0.9.3.md`。
+- **v0.9.4**(2026-12-25):缺 Windows OCR 語言包時提示、設定 › 自動辨識一鍵安裝(`main/src/ocr/install-pack.ts`)、自己執行安裝檔時詢問安裝(`main/build/ocr-pack.ps1`)。發版時還沒在缺語言包的電腦實測過安裝。更新說明 `docs/release-notes/v0.9.4.md`。
+- **v0.9.5**(2026-12-26 備妥):通貨查價面板 poe.ninja 與通貨交易所並排(`price-panel/CurrencyPrices.vue`)、PoE2 章節助手第三、四章、GGPK 1.0.1.2、issue #213 #214(規則 P38、三個以上數值取平均)、issue #215 #216(碑牌寫法容錯 `looseChineseForms`)、第五章逸樂之窟第二個入口(訊號 `been:`)、碑牌正則頁三句過時(`TABLET_LINES`)、正則有實機剪貼簿的寫法也命中(`printed`);#212 只補樣本測試。使用者指定版號。更新說明 `docs/release-notes/v0.9.5.md`。
+- **v0.9.6**(2026-12-26 備妥):緊急修正 —— PoE1 命運卡等照「僅限商人」設定查、讀不到「文件 / 桌面」資料夾時照常啟動、遊戲以系統管理員執行時不再卡住。更新說明 `docs/release-notes/v0.9.6.md`。
+- **v0.9.7**(2026-12-27):傳奇詞綴骰到 0 改送「排除範圍外的」(`core/src/games/zero-roll.ts`,兩代)、issue #221(容差 0% 進位)#222(多行詞綴換行前後空白)、Windows 不在 C: 時的 OCR 語言包(複製到 `C:\Windows\OCR`)、OCR / 過濾器資料夾可自己選、回報前先確認最新版;#217 #218 只補樣本測試。選資料夾與 UAC 發版時還沒在真的缺語言包的電腦實測。更新說明 `docs/release-notes/v0.9.7.md`。
+- **v0.9.8**(2026-12-28):`PSModulePath` 壞掉時 OCR / 手把 / 字體仍可用(`main/src/ps-modules.ts`)、OCR 起不來退避並顯示原因、視窗偵測改 user32(koffi,新的原生套件)、issue #223–#228、插槽綁定增幅改查 `total_augment_sockets`。GPU 時脈升降的回報因果未證實。更新說明 `docs/release-notes/v0.9.8.md`。
+- **v0.9.9**(2026-12-29):PoE2 祭祀面板價格(合併 `feat/ritual-prices`,`docs/ritual-prices.md`)、符文徽章同時列兩個來源(`runeshapePriceShow`)、PoE2 傳奇武器數值可篩、PowerShell 腳本不用任何模組、語言包確定缺少才提示、issue #229 #231 #232(poe.ninja 分類網址兩代逐類核對);#233 重現不了、只補樣本。先出過測試版 0.9.9-test.1 給使用者實機確認。更新說明 `docs/release-notes/v0.9.9.md`。
+- **v0.9.10**(2026-12-29):祭祀面板熱修 —— 框選區域 `ritualRegion`、換畫面後不再一直重讀、最低顯示價值 `ritualMin`、重新辨識熱鍵一定有回應(`docs/ritual-prices.md`)。未在遊戲內實測就發佈(使用者指示)。更新說明 `docs/release-notes/v0.9.10.md`。
+- **v0.9.11**(2026-12-29,熱修):Windows 的 OCR 改用內建模型(`native/ocr`:oar-ocr + PP-OCRv6 small),移除 Windows OCR、語言包安裝與所有 PowerShell(含 electron-updater 的簽章驗證,`main/build/updater-verifier.mjs`);祭祀價格只留清單、由貴到便宜、可拖曳(`ritualListPos`)。測試版 0.9.11-test.5 使用者實測正常。更新說明 `docs/release-notes/v0.9.11.md`。
+- **v0.9.12**(2026-12-30):祭祀面板要讀得到「貢禮 / Tribute」才算(issue #234 #237 商店 / 商人倉庫誤判)、祭祀價格支援台服(只用台服通貨交易所均價)、探險與祭祀的交易所代號「通」→「市」、名稱後的「=3.07E」略過(#235;#236 的前綴「[10.33E]」是玩家另裝的功能造成,不處理)。測試版 0.9.12-test.2 使用者實測正常。更新說明 `docs/release-notes/v0.9.12.md`。
 - **v0.4.0**(2026-11-26):PoE1 倉庫價格偵測改成格子擬合(不再 OCR 子頁按鈕列,搜尋區域取代 OCR 區域)、設定 › 記錄「匯出記錄檔」與查價 / 倉庫診斷記錄、issue #75 #76 #77(史記 / 探險日誌地區等級照原值、寶石匠的稜鏡已儲存經驗、純才 3.30 單職業寫法(規則 34))、地圖不再送更多聖甲蟲、正則地圖數值區改輿圖掉落物;含新功能,升 minor。更新說明 `docs/release-notes/v0.4.0.md`。
 - **v0.3.7**(2026-11-14):PoE1 資料更新到 3.30 並改由本專案維護(`scripts/poe1-season/update.mjs`:詞綴新寫法 224 條、交易站失效 id 換新 128 / 移除 236、新詞綴 32、通貨改名 5、新通貨 23;舊寫法標 `superseded`)、查價顯示改用現行寫法、聯盟自動跟上新賽季(`pickLeagueOnLoad` + 查價時每小時重抓清單)。使用者指定版號 0.3.7。更新說明 `docs/release-notes/v0.3.7.md`。
 

@@ -1,5 +1,5 @@
 // exile-appraiser 效能修正第 7 步:兩個掃描共用擷取(SharedCapture)、WinOcr 暫存檔協定與殘留清理。
-// 子程序用假的(不啟動 PowerShell / WinRT);暫存目錄在 os.tmpdir() 下測試自己建、測完刪。
+// 子程序用假的;暫存目錄在 os.tmpdir() 下測試自己建、測完刪。
 import { EventEmitter } from 'node:events'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
@@ -11,7 +11,7 @@ const spawnMock = vi.hoisted(() => vi.fn())
 vi.mock('node:child_process', () => ({ spawn: spawnMock }))
 
 import { SHARED_CAPTURE_TTL_MS, SharedCapture, type ScanCapture, type ScanClock } from '../src/ocr/panel-scan'
-import { OCR_TMP_MAX_AGE_MS, OcrError, WinOcr, cleanStaleOcrFiles } from '../src/ocr/WinOcr'
+import { OCR_TMP_MAX_AGE_MS, OcrError, START_RETRY_MS, WinOcr, cleanStaleOcrFiles } from '../src/ocr/WinOcr'
 import { ocrLangFor } from '../src/ocr/ocr-lang'
 
 // ---------------- SharedCapture ----------------
@@ -137,7 +137,7 @@ const IMG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5])
 
 describe('WinOcr:影像走暫存檔、可不要 words', () => {
   it('recognize(img, { words: false }):stdin 只帶路徑與 words:false,檔案內容 = 影像;回應後檔案刪掉', async () => {
-    const ocr = new WinOcr('# script', { tmpDir, log: () => {} })
+    const ocr = new WinOcr('', { native: env => spawnMock('', [], { env }), tmpDir, log: () => {} })
     let seen: { req: any, bytes: Buffer | null } | null = null
     proc.onLine = (s) => {
       const req = JSON.parse(s)
@@ -158,7 +158,7 @@ describe('WinOcr:影像走暫存檔、可不要 words', () => {
   })
 
   it('預設(不給 words)請求不帶 words 鍵 = 舊協定(腳本照舊輸出 words)', async () => {
-    const ocr = new WinOcr('# script', { tmpDir, log: () => {} })
+    const ocr = new WinOcr('', { native: env => spawnMock('', [], { env }), tmpDir, log: () => {} })
     proc.onLine = (s) => { const req = JSON.parse(s); proc.reply({ id: req.id, ms: 1, w: 1, h: 1, lines: [{ ...LINE, words: [LINE] }] }) }
     const res = await ocr.recognize(IMG)
     expect(Object.keys(JSON.parse(proc.written[0]))).toEqual(['id', 'path'])
@@ -167,7 +167,7 @@ describe('WinOcr:影像走暫存檔、可不要 words', () => {
   })
 
   it('錯誤回應 → ocr-failed,暫存檔一樣刪掉;下一筆照常', async () => {
-    const ocr = new WinOcr('# script', { tmpDir, log: () => {} })
+    const ocr = new WinOcr('', { native: env => spawnMock('', [], { env }), tmpDir, log: () => {} })
     const paths: string[] = []
     let n = 0
     proc.onLine = (s) => {
@@ -186,7 +186,7 @@ describe('WinOcr:影像走暫存檔、可不要 words', () => {
   })
 
   it('逾時 → timeout、殺行程、暫存檔刪掉', async () => {
-    const ocr = new WinOcr('# script', { tmpDir, timeoutMs: 30, log: () => {} })
+    const ocr = new WinOcr('', { native: env => spawnMock('', [], { env }), tmpDir, timeoutMs: 30, log: () => {} })
     let p = ''
     proc.onLine = (s) => { p = JSON.parse(s).path }
     const err = await ocr.recognize(IMG, { words: false }).catch(e => e)
@@ -201,7 +201,7 @@ describe('WinOcr:影像走暫存檔、可不要 words', () => {
     const asFile = path.join(root, `not-a-dir-${dirN}`)
     writeFileSync(asFile, 'x')
     const logs: string[] = []
-    const ocr = new WinOcr('# script', { tmpDir: path.join(asFile, 'sub'), log: (m) => { logs.push(m) } })
+    const ocr = new WinOcr('', { native: env => spawnMock('', [], { env }), tmpDir: path.join(asFile, 'sub'), log: (m) => { logs.push(m) } })
     proc.onLine = (s) => { const req = JSON.parse(s); proc.reply({ id: req.id, ms: 1, w: 1, h: 1, lines: [LINE] }) }
     expect((await ocr.recognize(IMG, { words: false })).lines).toEqual([LINE])
     expect((await ocr.recognize(IMG, { words: false })).lines).toEqual([LINE])
@@ -216,7 +216,7 @@ describe('WinOcr:影像走暫存檔、可不要 words', () => {
   it('recognizeFile 直接送使用者給的路徑,不建 / 不刪暫存檔', async () => {
     const own = path.join(root, `own-${dirN}.png`)
     writeFileSync(own, IMG)
-    const ocr = new WinOcr('# script', { tmpDir, log: () => {} })
+    const ocr = new WinOcr('', { native: env => spawnMock('', [], { env }), tmpDir, log: () => {} })
     proc.onLine = (s) => { const req = JSON.parse(s); proc.reply({ id: req.id, ms: 1, w: 1, h: 1, lines: [] }) }
     await ocr.recognizeFile(own)
     expect(JSON.parse(proc.written[0])).toEqual({ id: '1', path: own })
@@ -231,7 +231,7 @@ describe('WinOcr:影像走暫存檔、可不要 words', () => {
     const other = path.join(tmpDir, 'keep-me.txt')
     writeFileSync(dead, 'x')
     writeFileSync(other, 'x')
-    const ocr = new WinOcr('# script', { tmpDir, log: () => {} })
+    const ocr = new WinOcr('', { native: env => spawnMock('', [], { env }), tmpDir, log: () => {} })
     proc.onLine = (s) => { const req = JSON.parse(s); proc.reply({ id: req.id, ms: 1, w: 1, h: 1, lines: [] }) }
     await ocr.recognize(IMG, { words: false })
     expect(existsSync(dead)).toBe(false)
@@ -244,7 +244,7 @@ describe('WinOcr.setLang(第 22 步:語言包跟著客戶端語言)', () => {
   const reply = (p: FakeProc) => { p.onLine = (s) => { const req = JSON.parse(s); p.reply({ id: req.id, ms: 1, w: 1, h: 1, lines: [] }) } }
 
   it('換語言包:結束行程、下一次以新語言啟動(EXILE_OCR_LANG);相同語言什麼都不做', async () => {
-    const ocr = new WinOcr('# script', { tmpDir, log: () => {} })
+    const ocr = new WinOcr('', { native: env => spawnMock('', [], { env }), tmpDir, log: () => {} })
     expect(ocr.lang).toBe('zh-Hant-TW')
     reply(proc)
     await ocr.recognize(IMG, { words: false })
@@ -265,7 +265,7 @@ describe('WinOcr.setLang(第 22 步:語言包跟著客戶端語言)', () => {
   })
 
   it('第 25 步:main 依設定換語言包(onHostConfig 的 `setLang(ocrLangFor(cfg))`):只有「有效辨識語言」變了才重啟行程', async () => {
-    const ocr = new WinOcr('# script', { tmpDir, log: () => {} })
+    const ocr = new WinOcr('', { native: env => spawnMock('', [], { env }), tmpDir, log: () => {} })
     const apply = (cfg: { language: 'cmn-Hant' | 'en', ocrLang?: 'follow' | 'cmn-Hant' | 'en' }) => ocr.setLang(ocrLangFor(cfg))
     reply(proc)
     await ocr.recognize(IMG, { words: false })
@@ -281,28 +281,6 @@ describe('WinOcr.setLang(第 22 步:語言包跟著客戶端語言)', () => {
     ocr.close()
   })
 
-  it('缺語言包:available() 回報想用的語言包(設定頁據此顯示英文 / 繁中的安裝提示);換語言不沿用 30 秒的缺包記憶', async () => {
-    spawnMock.mockImplementation(() => {
-      const p = proc
-      setImmediate(() => p.reply({ error: 'lang-missing', lang: 'en-US', langs: ['zh-Hant-TW'] }))
-      return p
-    })
-    const ocr = new WinOcr('# script', { tmpDir, lang: 'en-US', log: () => {} })
-    expect(await ocr.available()).toMatchObject({ ok: false, error: 'lang-missing', lang: 'en-US', langs: ['zh-Hant-TW'] })
-    // 30 秒內同語言不再 spawn
-    expect(await ocr.available()).toMatchObject({ ok: false, error: 'lang-missing' })
-    expect(spawnMock).toHaveBeenCalledTimes(1)
-    spawnMock.mockImplementation(() => {
-      proc = new FakeProc()
-      const p = proc
-      setImmediate(() => p.reply({ ready: true, lang: 'zh-Hant-TW', langs: ['zh-Hant-TW'], maxDim: 10000 }))
-      return p
-    })
-    expect(ocr.setLang('zh-Hant-TW')).toBe(true)
-    expect(await ocr.available()).toEqual({ ok: true, lang: 'zh-Hant-TW', langs: ['zh-Hant-TW'] })
-    expect(spawnMock).toHaveBeenCalledTimes(2)
-    ocr.close()
-  })
 })
 
 describe('cleanStaleOcrFiles', () => {
@@ -330,5 +308,49 @@ describe('cleanStaleOcrFiles', () => {
 
   it('目錄不存在 → 0,不丟錯', async () => {
     expect(await cleanStaleOcrFiles(path.join(root, 'nope'))).toBe(0)
+  })
+})
+
+describe('就緒前就失敗(2026-12-28 使用者回報:一天重開 4398 次)', () => {
+  const crash = async (ocr: WinOcr) => {
+    const p = ocr.start()
+    proc.emit('exit', 1)
+    await expect(p).rejects.toMatchObject({ kind: 'crashed', reason: 'model-load' })
+    proc = new FakeProc()
+  }
+
+  it('連續失敗後不再每次都開行程;間隔到了才再試、按重新檢查立刻試、成功就歸零', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    try {
+      const ocr = new WinOcr('', { native: env => spawnMock('', [], { env }), tmpDir, log: () => {} })
+      await crash(ocr)
+      await crash(ocr) // 第一次失敗可能是偶發 → 馬上再試
+      for (let i = 0; i < 20; i++) await expect(ocr.start()).rejects.toMatchObject({ reason: 'model-load' })
+      expect(spawnMock).toHaveBeenCalledTimes(2)
+      vi.setSystemTime(Date.now() + START_RETRY_MS[1])
+      await crash(ocr)
+      vi.setSystemTime(Date.now() + START_RETRY_MS[1])
+      await expect(ocr.start()).rejects.toBeInstanceOf(OcrError)
+      expect(spawnMock).toHaveBeenCalledTimes(3)
+      expect(await ocr.available({ fresh: true })).toMatchObject({ ok: true })
+      expect(spawnMock).toHaveBeenCalledTimes(4)
+      ocr.close()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('換語言時被結束的舊行程不算失敗', async () => {
+    const ocr = new WinOcr('', { native: env => spawnMock('', [], { env }), tmpDir, log: () => {} })
+    for (const lang of ['en-US', 'zh-Hant-TW', 'en-US']) {
+      proc.autoReady = false
+      const old = proc
+      const p = ocr.start()
+      p.catch(() => {})
+      ocr.setLang(lang)
+      old.emit('exit', null)
+      await expect(p).rejects.toBeInstanceOf(OcrError)
+      proc = new FakeProc()
+    }
+    expect(await ocr.available()).toMatchObject({ ok: true })
+    ocr.close()
   })
 })

@@ -7,7 +7,10 @@ import { parseClipboard } from '@/parser'
 import type { ParsedItem } from '@/parser/ParsedItem'
 import { createPresets, createTradeRequest } from '../src/index'
 import { mergeMultiIdGroups } from '@/web/price-check/trade/pathofexile-trade'
+import { __testExports, getRollOrMinmaxAvg } from '@/parser/stat-translations'
+import { ModifierType } from '@/parser/modifiers'
 import { setupTests } from './vitest.setup'
+import { percentRoll, percentRollDelta } from '@/web/price-check/filters/util'
 
 /** GitHub issue #150–#160 的 PoE2 實機剪貼簿(繁中客戶端,1.0.0.5)。 */
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -324,9 +327,23 @@ describe('PoE2 GitHub issue #184–#201(1.0.1.1)', () => {
   it('#186 蒼白君主的號令:三條親和各送自己的等階與名稱', () => {
     const sent = (n: number) => Object.keys(valuesSent(read(n))).filter(k => k.includes('|')).length
     expect([sent(186), sent(190), sent(192)]).toEqual([3, 3, 2])
+    // #205 #206 #208(回報版本 0.9.0,v0.9.1 起正常):另外幾種親和名稱
+    expect([205, 206, 208].map(n => [unknownOf(read(n)), sent(n)])).toEqual([[[], 3], [[], 2], [[], 2]])
   })
 
-  it.each([193, 194, 195, 197, 201])('#%i 破門者:認得出傳奇與底材', n => {
+  it('#209 勝者之冠:「全部技能等級+1」認得、送得出去(v0.9.1 起正常)', () => {
+    expect(unknownOf(read(209))).toEqual([])
+    expect(valuesSent(read(209))).toHaveProperty(['explicit.stat_4283407333'])
+  })
+
+  it('#211 未鑑定魔法神聖長劍:認得出底材與固定詞綴(回報版本 0.6.2)', () => {
+    const item = read(211)
+    expect(unknownOf(item)).toEqual([])
+    expect(requestOf(item).query).toMatchObject({ type: 'Holy Longsword' })
+    expect(valuesSent(item)).toHaveProperty(['implicit.stat_824444452'])
+  })
+
+  it.each([193, 194, 195, 197, 201, 203, 204])('#%i 破門者:認得出傳奇與底材', n => {
     const item = read(n)
     expect(unknownOf(item)).toEqual([])
     expect(requestOf(item).query).toMatchObject({ name: 'Gatecrasher', type: 'Sturdy Crossbow' })
@@ -355,5 +372,230 @@ describe('PoE2 GitHub issue #184–#201(1.0.1.1)', () => {
   it('繁中同名的兩件傳奇「死亡之聲」:依物品底材的種類挑', () => {
     const item = parse('物品種類: 法器\n稀有度: 傳奇\n死亡之聲\n符鍛枝條法器\n--------\n物品等級: 80\n')
     expect(requestOf(item).query).toMatchObject({ name: 'Deathrattle', type: 'Runeforged Twig Focus' })
+  })
+})
+
+it('#210 稀有度選單:硬幣只有魔法,不列普通 / 稀有(選了一定 0 筆)', () => {
+  const { presets, active } = createPresets(read(130), opts)
+  expect(presets.find(p => p.id === active)!.filters.rarity).toEqual({ value: 'magic', choices: ['nonunique', 'magic'] })
+})
+
+describe('PoE2 GitHub issue #212–#214(1.0.1.2)', () => {
+  it('#212 魔法紅寶石:「增加#%劍的傷害」認得(回報版本 0.6.2,之後的版本已修)', () => {
+    expect(unknownOf(read(212))).toEqual([])
+    expect(valuesOf(read(212), '#% increased Damage with Swords')).toEqual([12])
+  })
+
+  // 失敗代表:只有實機會印的寫法(1.0.1.2 的 GGPK 與台服交易站都是「增加#%召喚物的號令技能造成的傷害」)認不得
+  it('#213 精良腰帶:「召喚物的號令技能增加42%造成的傷害」與原寫法是同一條;減少送負值', () => {
+    const ref = 'Minions deal #% increased Damage with Command Skills'
+    expect(unknownOf(read(213))).toEqual([])
+    expect(valuesOf(read(213), ref)).toEqual([42])
+    expect(valuesSent(read(213))['explicit.stat_3742865955']).toBeDefined()
+    const as = (line: string) => parse(file(213).replace('召喚物的號令技能增加42(37-44)%造成的傷害', line))
+    expect(valuesOf(as('增加42(37-44)%召喚物的號令技能造成的傷害'), ref)).toEqual([42])
+    expect(valuesOf(as('召喚物的號令技能減少42(37-44)%造成的傷害'), ref)).toEqual([-42])
+  })
+
+  // 失敗代表:GGPK 同一組 stat 依哪幾種地面有數值印不同句子,資料只有單一地面那句 → 四行都未解析。
+  // 交易站比的是三個數值的平均(2026-12-26 匿名實測:min 47 max 48 的 10 件,平均都在 47–47.7,第一個數值是 44–52)
+  it('#214 元素之章:三種地面各自的機率認成一條,送三個數值的平均', () => {
+    const ref = 'Wind Skills which can be boosted by Elemental Ground Surfaces have #% chance\nto count as being boosted by Ignited Ground'
+    const item = read(214)
+    expect(unknownOf(item)).toEqual([])
+    expect(valuesOf(item, ref)).toEqual([(49 + 41 + 36) / 3])
+    const sent = valuesSent(item)['explicit.stat_1555892157'] as { min: number }
+    expect(sent.min).toBeGreaterThan(36)
+    expect(sent.min).toBeLessThanOrEqual(42)
+  })
+
+  // 失敗代表:三個數值只取第一個 → 奧爾羅斯決心送 50 上下,交易站以平均 86.7 比對(實測 max 60 = 0 筆、85–88 = 1167 筆)
+  it('三個數值的詞綴一律取平均(奧爾羅斯決心 50 / 200 / 10)', () => {
+    const roll = __testExports.tryParseTranslation({ string: '當效果結束時，失去等同於當前符文保護的50%，\n以獲得等同於該數值200%的守護，持續10秒', unscalable: false }, ModifierType.Explicit, undefined)?.roll
+    expect(roll?.value).toBeCloseTo(260 / 3)
+    expect(getRollOrMinmaxAvg([7])).toBe(7)
+    expect(getRollOrMinmaxAvg([10, 20])).toBe(15)
+  })
+})
+
+describe('PoE2 GitHub issue #215 #216(碑牌的另一種繁中寫法)', () => {
+  it('#215 神廟碑牌:「增加 9% 地圖內找到的物品稀有度」認得,送物品稀有度', () => {
+    expect(unknownOf(read(215))).toEqual([])
+    expect(valuesOf(read(215), '#% increased Rarity of Items found')).toEqual([9])
+  })
+  it('#216 譫妄碑牌:「增加22%地圖中掉落的幻像斷片數量」認得', () => {
+    expect(unknownOf(read(216))).toEqual([])
+    expect(valuesOf(read(216), '#% increased Stack size of Simulacrum Splinters found in Map')).toEqual([22])
+  })
+
+  // 失敗代表:下一條碑牌詞綴印成「數字旁有空白」或「地圖中 / 地圖內」互換時又變成未解析,只能再等回報
+  it('同類:碑牌詞綴不論數字旁有沒有空白、印「地圖中」或「地圖內」都認得同一條', () => {
+    const parseLine = (string: string) => __testExports.tryParseTranslation({ string, unscalable: false }, ModifierType.Explicit, undefined)
+    for (const [ref, line] of [
+      ['#% increased Quantity of Items found in Map', '增加9(8-12)%地圖內找到的物品數量'],
+      ['#% increased Gold found in Map', '增加9(8-12)%地圖內所獲取的金幣數量'],
+      ['#% increased Quantity of Hiveblood found in Map', '增加9(8-12)%地圖內找到的巢裔之血數量'],
+      ['#% increased Stack size of Simulacrum Splinters found in Map', '增加9(8-12)%地圖內掉落的幻像斷片數量']
+    ]) {
+      const spaced = line.replace('9(8-12)%', ' 9(8-12)% ')
+      for (const s of [line, spaced, line.replace('地圖內', '地圖中'), spaced.replace('地圖內', '地圖中')]) {
+        const r = parseLine(s)
+        expect([s, r?.stat.ref, r?.roll?.value, r?.roll?.min, r?.roll?.max]).toEqual([s, ref, 9, 8, 12])
+      }
+    }
+    // 反例:字不同就是不認得,不會湊到別條
+    expect(parseLine('增加 9(8-12)% 地圖中不存在的東西數量')).toBeUndefined()
+  })
+
+  it('三個數值的條件列各 # 顯示自己的數值,送出的仍是平均', () => {
+    const item = read(214)
+    const all = createPresets(item, opts).presets.flatMap(p => p.stats).filter(s => s.tradeId.includes('explicit.stat_1555892157'))
+    expect(all.length).toBeGreaterThan(0)
+    for (const s of all) {
+      expect(s.roll?.parts).toEqual([49, 41, 36])
+      expect(s.roll?.value).toBe(42)
+    }
+    // 詞綴標頭有「增加 20%」→ 比對的是放大後的平均;放大前的三個數值不可當成現在的數值顯示
+    const boosted = parse(file(214).replace(/ \}(?=\r?\n可以被元素地面強化)/, ' — 增加 20% }'))
+    const row = createPresets(boosted, opts).presets.flatMap(p => p.stats).find(s => s.tradeId.includes('explicit.stat_1555892157'))
+    expect(row?.roll?.value).toBeGreaterThan(42)
+    expect(row?.roll?.parts).toBeUndefined()
+    // 兩個以下數值照舊
+    expect(createPresets(read(216), opts).presets.flatMap(p => p.stats).every(s => s.roll?.parts === undefined)).toBe(true)
+  })
+})
+
+describe('PoE2 GitHub issue #217 #218 #221', () => {
+  it('#217 元素之章、#218 藍寶石:舊版回報,目前版本認得', () => {
+    expect(unknownOf(read(217))).toEqual([])
+    expect(unknownOf(read(218))).toEqual([])
+  })
+  // 失敗代表:容差設 0%,「1%傷害」的上限卻填成 2(無條件進位前多加了 Number.EPSILON)
+  it('#221 容差 0% = 數值不變(整數 -5~5、小數)', () => {
+    for (let v = -5; v <= 5; v++) {
+      for (const method of [Math.floor, Math.ceil]) {
+        expect(percentRollDelta(v, 20, 0, method) + 0).toBe(v)
+        expect(percentRoll(v, 0, method) + 0).toBe(v)
+      }
+    }
+    for (const v of [0.07, 0.29, 1.1, 1.15, 1.5, 2.2, 4.35]) {
+      const r = v < 2.3 ? v : undefined
+      if (r) expect([percentRoll(v, 0, Math.floor, true), percentRoll(v, 0, Math.ceil, true)]).toEqual([v, v])
+    }
+    // 反例:真的有容差時照舊往外進位
+    expect(percentRollDelta(1, 20, 2, Math.ceil)).toBe(2)
+    expect(percentRollDelta(5, 20, -2, Math.floor)).toBe(4)
+  })
+})
+
+describe('PoE2 GitHub issue #223(香爐聖物:減少#%怪物造成的傷害)', () => {
+  const REF = '#% increased Monster Damage'
+  const withLine = (line: string) => parse(file(223).replace('減少6%怪物造成的傷害', line))
+  /** 查詢裡這個交易站 id 的條件(先勾選該列) */
+  const valueOf = (item: ParsedItem, ref: string) => {
+    const { presets, active } = createPresets(item, { ...opts, searchStatRange: 0 })
+    const preset = presets.find(p => p.id === active)!
+    const row = preset.stats.find(s => s.statRef === ref)!
+    row.disabled = false
+    const body = createTradeRequest(preset as any, item) as any
+    return body.query.stats.flatMap((g: any) => g.filters).find((f: any) => f.id === row.tradeId[0])
+  }
+
+  it('認得、送負數:交易站把「減少」存成負值(實測 max -1 有 2443 件、min 1 是 0 件)', () => {
+    const item = read(223)
+    expect(unknownOf(item)).toEqual([])
+    expect(valuesOf(item, REF)).toEqual([-6])
+    expect(valueOf(item, REF)).toMatchObject({ value: { max: -6 } })
+    expect(valueOf(item, REF).value.min).toBeUndefined()
+  })
+
+  // 失敗代表:聖物上敵人的傷害 / 速度是越低越好,送成 min -6 會列出減得比較少的聖物
+  it.each([
+    ['減少6%頭目傷害', 'Bosses deal #% increased Damage'],
+    ['稀有怪物減少6%傷害', 'Rare Monsters deal #% increased Damage'],
+    ['減少6%陷阱造成的傷害', 'Traps deal #% increased Damage'],
+    ['怪物減少6%攻擊、施放、移動速度', 'Monsters have #% increased Attack, Cast and Movement Speed']
+  ])('同類「%s」預設找減得一樣多或更多的', (line, ref) => {
+    const item = withLine(line)
+    expect(unknownOf(item)).toEqual([])
+    expect(valueOf(item, ref)).toMatchObject({ value: { max: -6 } })
+  })
+
+  // 同類掃描:GGPK 改寫成「+1%全部最大抗性」,資料只有舊寫法「玩家#%最大抗性」
+  it('聖物的最大抗性新寫法認得,送聖物自己的 id', () => {
+    const item = withLine('+1%全部最大抗性')
+    expect(unknownOf(item)).toEqual([])
+    expect(valueOf(item, '#% maximum Player Resistances')).toMatchObject({ value: { min: 1 } })
+  })
+
+  it('反例:怪物「受到」的傷害越高越好,照舊送 min', () => {
+    const item = withLine('怪物增加6%傷害')
+    expect(unknownOf(item)).toEqual([])
+    expect(valueOf(item, 'Monsters take #% increased Damage')).toMatchObject({ value: { min: 6 } })
+  })
+})
+
+describe('PoE2 GitHub issue #224–#228', () => {
+  // 失敗代表:遊戲組不出詞綴標頭時印「[STRING FORMAT ERROR: …]」,整件變成無法解析、什麼都不能查
+  it('#224 標頭是錯誤字串的物品照樣認得每條詞綴,前後綴與標籤留著', () => {
+    const item = read(224)
+    expect(unknownOf(item)).toEqual([])
+    expect(item.newMods.map(m => [m.info.generation, m.info.name, m.info.tier])).toEqual([
+      ['prefix', undefined, undefined], ['suffix', undefined, undefined], ['suffix', undefined, undefined]
+    ])
+    expect(String(item.newMods[2].info.tags)).toContain('召喚物')
+    expect(Object.keys(valuesSent(item)).filter(id => id.startsWith('explicit.')).length).toBeGreaterThanOrEqual(3)
+  })
+
+  it('#225 「…貢禮數量減少25%」= 「減少25%…貢禮數量」;「增加」不可以變成負的', () => {
+    const ref = 'Rerolling Favours at Ritual Altars in Map costs #% increased Tribute'
+    expect(unknownOf(read(225))).toEqual([])
+    expect(valuesOf(read(225), ref)).toEqual([-25])
+    const up = parse(file(225).replace('貢禮數量減少25(30-20)%', '貢禮數量增加25%'))
+    expect(unknownOf(up)).toEqual([])
+    expect(valuesOf(up, ref)).toEqual([25])
+  })
+
+  it.each([227, 228])('#%i 灰製「每級使所有能力值+-1」認得', (n) => {
+    const item = read(n)
+    expect(unknownOf(item)).toEqual([])
+    // 固定值的傳奇詞綴:勾了只送 id、不帶數值
+    expect(Object.keys(valuesSent(item))).toContain('explicit.stat_2333085568')
+  })
+})
+
+describe('兩洞裝備的插槽條件(2026-12-28 使用者回報)', () => {
+  const text = (rune: string) => ['物品種類: 長杖', '稀有度: 稀有', '腐敗 尖柱', '灰燼長杖', '--------', '插槽: S S ', '--------', '物品等級: 80', '--------',
+    ...(rune ? [`${rune} (rune)`, '--------'] : []), '{ 前綴 "壯碩的"(階層：1) — 生命 }', '+30(30-39)最大生命', '--------', '已汙染'].join('\r\n')
+  const sockets = (rune: string) => requestOf(parse(text(rune))).query.filters.equipment_filters?.filters
+
+  // 失敗代表:插了拔不起來的核心,交易站的「可增幅插槽」不算那一格,同款都查不到(實測兩洞 254 筆 vs 1005 筆)
+  it('有插槽綁定的核心 → 查總增幅插槽', () => {
+    const item = parse(text('可骰出毀滅詞綴'))
+    expect(unknownOf(item)).toEqual([])
+    expect(sockets('可骰出毀滅詞綴')).toEqual({ total_augment_sockets: { min: 2 } })
+  })
+  it('反例:空插槽、或插的是一般符文 → 照舊查可增幅插槽', () => {
+    expect(sockets('')).toEqual({ rune_sockets: { min: 2 } })
+    expect(sockets('+9點敏捷')).toEqual({ rune_sockets: { min: 2 } })
+  })
+})
+
+describe('PoE2 GitHub issue #229 #231(實機寫法與資料差一個詞)', () => {
+  it('#229 發光蟲群「…的守護」= 資料的「…的保護」', () => {
+    expect(unknownOf(read(229))).toEqual([])
+    expect(Object.keys(valuesSent(read(229)))).toContain('explicit.stat_2777675751')
+  })
+  it('#231 深淵碑牌「增加15%機率」= 資料的「增加有15%機率」,減少仍是負的', () => {
+    const ref = 'Abysses in Map have #% increased chance to lead to an Abyssal Depths'
+    expect(unknownOf(read(231))).toEqual([])
+    expect(valuesOf(read(231), ref)).toEqual([15])
+    const down = parse(file(231).replace('深淵增加15(10-20)%', '深淵減少15%'))
+    expect(unknownOf(down)).toEqual([])
+    expect(valuesOf(down, ref)).toEqual([-15])
+  })
+  it('同類:衝刺的守護也認得', () => {
+    const item = parse(file(229).replace(/使用魔力藥劑時.*/, '當你停止衝刺時每已衝刺一秒，即獲得等同於5%最大生命的守護，最高20%，持續4秒 (rune)'))
+    expect(unknownOf(item)).toEqual([])
   })
 })

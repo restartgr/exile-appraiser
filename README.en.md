@@ -79,7 +79,7 @@ A price checker for Path of Exile 1 and 2: hover an item in game, press a hotkey
 
 - **PoE1 stash prices and stash value**: on the "General" sub-tab of the fragment stash tab, every cell gets a poe.ninja price, and stack sizes are read to total the tab (international realm).
 - **PoE2 Well of Souls reveal OCR**: open the reveal panel and it is recognized automatically; each option is labelled with the tier, mod pool and value range of its desecrated mods.
-- **PoE2 runeshape auto price check**: while the runeshape panel is open, each row gets a reference price; rows without a poe.ninja price are looked up on the trade site automatically.
+- **PoE2 runeshape auto price check**: while the runeshape panel is open, each row gets a reference price (currency exchange average or poe.ninja, your choice); gems without either are looked up on the trade site automatically.
 
 **Interface and upkeep**
 
@@ -149,9 +149,7 @@ The desecration select-area, runeshape, stash prices and regex quick panel hotke
 
 Steps:
 
-1. With the game window in front, hover an item and press the price-check hotkey. The app sends the copy keys for you to read the item text:
-   - **PoE1**: sends `Ctrl + C`.
-   - **PoE2**: sends `Ctrl + Alt + C` (advanced copy), which is needed to get the desecrated mod tiers from the game. The game's default `Alt` is assumed as the "show advanced description" key; a remapped key is not supported yet.
+1. With the game window in front, hover an item and press the price-check hotkey. The app sends the game's copy key, `Ctrl + C`, for you to read the item text (same for PoE1 and PoE2). If you change the quick price check's hold key to `Alt`, it becomes `Ctrl + Alt + C` and may open another program that uses the same keys.
 2. The panel lists the item's mod filters: **tick** the mods to include in the search and adjust value ranges (the default tolerance is in Settings › Price check). Magic / rare weapons, armour, jewellery and quivers search for the same base type by default; click the item name to widen it to the whole category.
 3. Uniques, currency and similar items are searched immediately; for other items, adjust the filters and click **Search**.
 4. To see the full results on the web, click **Trade** to open the same search in your system browser.
@@ -169,7 +167,7 @@ Steps:
   - **Regular**: excludes items where this mod comes from its own mechanism (e.g. for a crafted mod, Regular skips items whose copy of this mod is crafted).
   - **Fractured / Crafted** (plus **Desecrated / Augment** in PoE2): only items where this mod has that same mechanism.
 - **Currency price area**: when checking currency, the top shows the poe.ninja exchange rate, 7-day trend and hourly volume (international realm); valuable bases are tagged "Base item".
-- **Listings**: "Grid / List" in the card's title bar switches the layout, remembered separately for items and currency. Hover a listing to see the whole item ("Settings › Price check › Show item on hover": Off / SHIFT + hover / Always on hover).
+- **Listings**: "Grid / List" in the card's title bar switches the layout. Hover a listing to see the whole item ("Settings › Price check › Show item on hover": Off / SHIFT + hover / Always on hover).
 - **Related items**: checking boss fragments and similar items lists the rest of the set and the uniques, divination cards and other items they lead to, with prices (international realm; the size is set in Settings › Price check).
 - **Unidentified uniques**: the possible uniques are listed for you to pick first (picked automatically when there is only one), then the search runs.
 - **Reporting problems**: unrecognized mods have a "Report this" button, and a line above the mod list tells you how many mods were not recognized; failed searches and items that cannot be parsed have a report button too. The app prepares a GitHub issue draft (never sent automatically, no account name included). You can also click "Copy filtered lines" in **Settings › Log** and paste the relevant lines into the issue.
@@ -180,7 +178,7 @@ Steps:
 
 Hover the button in the listing card's title bar that shows the current listing condition (for example "Online" in PoE1, "Instant" in PoE2) to open the menu, where you can change:
 
-- **Listing condition**: "Offline & Online" and "Merchant Only" in PoE1; in PoE2 a single listing type (Instant or Online / Instant / Online / Offline & Online), remembered separately for normal and bulk searches
+- **Listing condition**: "Offline & Online" and "Merchant Only" in PoE1; in PoE2 a single listing type (Instant or Online / Instant / Online / Offline & Online)
 - **Listed time** (Listed: Any Time up to 2 Months Ago)
 - **Currency** (Any Currency / Chaos Orb / Divine Orb / Both Orbs; PoE2 also has Exalted Orbs)
 
@@ -250,12 +248,13 @@ The Well of Souls three-option reveal panel cannot be copied as text, so the app
 
 ![Runeshape auto price check](docs/images/runeshape-prices.png)
 
-While the runeshape panel is open, the app periodically reads the panel and shows a poe.ninja reference price to the right of each row. It only takes screenshots and runs OCR locally; no keys are sent.
+While the runeshape panel is open, the app periodically reads the panel and shows a reference price to the right of each row. It only takes screenshots and runs OCR locally; no keys are sent.
 
-**Requirements**: PoE2, overlay mode, a Traditional Chinese or English game client, and the matching OCR language pack (see above). poe.ninja reference prices are **international realm only**; on the Taiwan realm rows are looked up on the Taiwan trade site instead (see "Automatic trade site lookup" below).
+**Requirements**: PoE2, overlay mode, a Traditional Chinese or English game client, and the matching OCR language pack (see above). By default prices are the official currency exchange average over the last full hour (not live), separately for each realm. Items with no trades in that hour use poe.ninja on the international realm and show "no price" on the Taiwan realm. Things the exchange does not sell, such as skill gems, are looked up on the trade site (see "Automatic trade site lookup" below).
 
 **Enable**: Settings › Auto recognition › Runeshape → turn on "Price check automatically" (off by default).
 
+- **Price source** (international realm only): "Currency exchange" (default) or "poe.ninja". Items without a price on the chosen side use the other one, and the badge says "ninja" or "exchange".
 - **Panel area**: without a selection, the app finds the panel by itself (looks at the whole screen about every 3 seconds, then scans only the panel once found). If recognition is unstable, select the area manually, covering every item row including quantities. A manual area that does not contain the panel is **not** widened to the whole screen automatically; select again or clear the area.
 - **Scan interval**: 1000 ms by default (100–3000; below 500 ms costs noticeably more CPU). Increase it if CPU use bothers you. Scanning pauses while the price panel, Settings or the area picker is open, or when the game is not in front.
 - **Pause / resume hotkey** and **select-area hotkey**: unset by default; assign them in Settings › Hotkeys.
@@ -269,16 +268,16 @@ While the runeshape panel is open, the app periodically reads the panel and show
 | Accent-coloured left border | Between the two thresholds. |
 | Dim | Total < the "below" threshold (0.5 ex by default). Both thresholds can be changed in Settings › Auto recognition › Badge appearance. |
 | `≈` before the name | The name was matched approximately and may be wrong. |
-| **no price** | A specific item with no poe.ninja price that cannot be looked up on the trade site either (for example no league selected yet). Rows that can be looked up show the "Mkt" badge below instead. |
+| **no price** | A specific item with no price on the currency exchange or poe.ninja. Gems and other rows that can be looked up on the trade site show the "Mkt" badge below instead. |
 | **no fixed price** (dashed, italic) | A generic reward such as a Verisium Pile, random currency or any unique of a slot, which has no single market price. |
 | `Mkt 80 ex · L20` (blue left border) | Trade site price looked up automatically (median of the cheapest 10 listings; under 3 listings shows the lowest, marked "few"). After `·` is the key filter: `L20` = gem level 20, `any level` = the panel shows no level. |
 | `Mkt …` / `Mkt searching` | Queued / searching the trade site. |
 | `?` | The name could not be matched (or matched several candidates); no price is looked up. |
 | (no badge) "未發現" (undiscovered) | A recipe not unlocked yet; not labelled. |
 
-**Automatic trade site lookup**: rows without a poe.ninja price (for example skill gems or levels that are not listed; every row on the Taiwan realm) are queued and looked up on the trade site automatically, no clicking needed.
+**Automatic trade site lookup**: skill gems, support gems and other rows with no price on the exchange or poe.ninja are queued and looked up on the trade site ("Instant Buyout") automatically, no clicking needed.
 Gems are always searched as **uncorrupted with 0% quality**, and at the level shown on the panel (`技能等級 20：…`) when there is one, so high-spec listings do not mislead you; the full filters are written to the app log.
-One lookup at a time, at most one search plus one fetch per row, and the same filters are not searched again within 30 minutes. To **leave normal price checks alone**, lookups wait when the trade site rate limit is short, pause while the price panel or Settings is open, and stop entirely until the Retry-After time when the trade site returns 429; closing the panel drops lookups that have not been sent yet. The Taiwan realm shows prices in the listed currency.
+One lookup at a time, at most one search plus one fetch per row, and the same filters are not searched again within 30 minutes. To **leave normal price checks alone**, lookups wait when the trade site rate limit is short, pause while the price panel or Settings is open, and stop entirely until the Retry-After time when the trade site returns 429; closing the panel drops lookups that have not been sent yet.
 
 ### Poe Regex search strings and bookmarks
 
@@ -343,6 +342,8 @@ Stash search and tab scrolling are in **Settings › Stash**; chat commands are 
 
 - Run the game in **windowed** or **borderless windowed** mode. In exclusive fullscreen the overlay may not show on top, and OCR may capture a black screen.
 - The overlay only works while the game window is in front. Check that "PoE1 / PoE2 game window title" in Settings › Game matches the game window title (defaults: `Path of Exile` / `Path of Exile 2`).
+- Hotkeys only work inside the game window; pressing them on the desktop or on the settings page in a browser does nothing.
+- If the game runs **as administrator**, this app must too: quit it from the tray, then right-click its shortcut and choose "Run as administrator".
 - If another program already uses the hotkey, Settings › Hotkeys shows it in red; pick a different combination.
 - If you prefer not to use the overlay, untick "Overlay on the game" in Settings › Game to use a standalone window (the app restarts automatically).
 - If you open the other game (one that needs an automatic switch), it can take up to about 12 seconds to switch; the game currently set is attached right away.
@@ -377,7 +378,7 @@ The listing card's "Online" menu remembers your last choice (see [Reading the pr
 <summary><b>What differs between the Taiwan and international realms?</b></summary>
 
 - The Taiwan realm queries `pathofexile.tw` and currently supports the Traditional Chinese client only.
-- poe.ninja has no Taiwan prices, so the Taiwan realm has no disenchant prices (dust amounts only), no currency price area, no related items, no exchange rates in the floating menu and no stash prices; runeshape badges have no reference price, and rows are looked up on the Taiwan trade site automatically instead (prices in the listed currency).
+- poe.ninja has no Taiwan prices, so the Taiwan realm has no disenchant prices (dust amounts only), no currency price area, no related items, no exchange rates in the floating menu and no stash prices; runeshape badges use the Taiwan currency exchange average and show "no price" when there were no trades in that hour.
 </details>
 
 <details>

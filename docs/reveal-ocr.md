@@ -16,6 +16,22 @@ PoE2 靈魂之井的「三選一」揭露面板無法複製文字。擷取遊戲
 - **符文塑形**:見 `docs/runeshape.md`「辨識語言獨立設定」。
 - 台服不受影響(只有繁中客戶端、預設 follow = 繁中);使用者手動選 English 辨識也照做。
 
+## 內建模型與起不來時(2026-12-29)
+
+使用者裁定「拔掉任何會呼叫 Windows OCR 和 PowerShell 的呼叫」:以前的問題(缺語言包、`PSModulePath` 被改掉、系統檔案損壞、防毒擋 `spawn EPERM`)都出在這兩樣。
+守門 `main/test/no-powershell.test.ts`(掃整個程式、介面、安裝檔)。
+
+- Windows 只用內建模型(Rust 模組 `native/ocr`,napi-rs + `oar-ocr` + PP-OCRv6 small,只用 CPU;`main/src/ocr/rust-ocr.ts`):一個模型讀繁中與英文,**不需要語言包**,沒有別的退路。
+  - 建置:`npm run build-ocr`(`npm run package` 會先跑;Rust 1.95 + Visual Studio C++)→ `main/dist/ocr/`(安裝版 `resources/ocr/`,放 asar 外面)。模型不進 git,來源與 sha256 在 `native/ocr/models.json`。沒建置就沒有 OCR(設定頁顯示起不來),其他功能照常。
+  - 模型不需要放大(`maxScale: 1`);文字框比 Windows 的高約 1.3 倍 → `tighten` 收緊,否則分組的行距比例會錯;偶爾讀成簡體字(「辅助」)→ `toTraditional`(對照由遊戲繁中用字產生)。偵測長邊 1280(1600 結果相同、CPU 近兩倍)。
+  - 用量(16 執行緒的電腦,4 緒):面板區約 70 ms、整個 2560×1440 約 0.2 秒;CPU 時間約是 Windows OCR 的 4–8 倍、記憶體約 0.5 GB(Windows OCR 約 0.15 GB)。執行緒 = 核心數 ÷ 4、上限 4,優先權低於一般,閒置 10 分鐘結束。
+  - 準度:`poe2/test/ocr-model-fixtures.test.ts`(15 張真實截圖,對人工核對的答案;換模型後 `node scripts/ocr-fixture.mjs --set all --with-locate` 重產)。既有的 `*.ocr.json` 是 Windows OCR 的結果,比對規則的測試仍在用。
+- 起不來(檔案被防毒刪除 / 封鎖等)→ `reason: 'model-load'`:設定頁說明加入排除清單後重裝,辨識卡片顯示「OCR 無法使用」;PoE2 啟動時與按繼續 / 框區域後各檢查一次,失敗跳提示(`ocrFailedToastMessage`,截圖 `--toast-selftest <png> --toast-ocr-failed`)。
+- 重試間隔 0 / 30 秒 / 5 分鐘(`START_RETRY_MS`);辨識中連續當掉 3 次停 5 分鐘;按「重新檢查」、換語言或成功就歸零。
+- 其他原本用 PowerShell 的功能改成直接呼叫 Windows(koffi):Ctrl 偵測、字體清單、遊戲程式路徑在 `main/src/win-native.ts`;手把在子行程 `gamepad-worker.ts`(`gamepad-native.ts`);視窗標題 `windowing/window-titles.ts`。安裝程式改用 tasklist(`installer.nsh`)。
+- 更新套件 `electron-updater` 自帶的簽章驗證會用 PowerShell → 打包時換掉(`main/build/updater-verifier.mjs`),套件原檔也不放進安裝檔。現在沒有簽章,更新照舊比對 sha512;換上的一律拒絕,**以後加簽章要先在那裡補上驗證**,否則更新會被擋下。
+- 下面各節提到語言包、WinRT、PowerShell 的是 2026-12-29 以前的紀錄。
+
 ## 英文客戶端(第 22 步,2026-10-02)
 
 使用者裁定:辨識只做 PoE2,要支援英文客戶端;本機 Windows OCR 已有 `en-US` 與 `zh-Hant-TW`。褻瀆(本文件)與符文塑形(`docs/runeshape.md`「英文客戶端」)共用同一套語言切換。
@@ -614,7 +630,7 @@ log:擷取有遮到東西時,掃描結果那行多「遮掉自己的徽章 N 塊
 | 樣本貼在 1920×1080 假 client | 3× | 143 ms | 610 / 558 ms | 7 行全對 |
 | 樣本貼在 2560×1440 假 client | 3× | 219 ms | 849 / 576 ms | 7 行全對 |
 
-PowerShell 行程第一次啟動約 0.3–1.8 秒(之後常駐)。
+OCR 子行程第一次啟動約 0.1 秒(之後常駐);退回 PowerShell 時約 0.3–1.8 秒。
 
 ### 兩段式實測(2026-09-30,`--ocr-selftest`,真實全螢幕 `well-of-souls-fullscreen-02` 2000×1125)
 
@@ -648,7 +664,7 @@ PowerShell 行程第一次啟動約 0.3–1.8 秒(之後常駐)。
 
 ## 隱私
 
-OCR 使用 Windows 內建辨識,在本機執行;截圖只在記憶體裡傳給本機 PowerShell 行程,不存檔、不上傳。
+OCR 使用 Windows 內建辨識,在本機執行;截圖經本機暫存檔交給本機的 OCR 子行程,讀完就刪、不上傳。
 
 ## 待使用者親測
 

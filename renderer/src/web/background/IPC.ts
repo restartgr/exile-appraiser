@@ -11,7 +11,7 @@
 import type { HostApi, ItemTextEvent, HostConfigForMain, FocusChangeEvent, TrackAreaOpts, WindowMode, GameId, ClientLogStatus, GameAreaEvent, GuideAction, GuideLogReplay, GuideLogRequest, TimerAction } from '@ipc/types'
 import type { GuideLogEvent } from '../../../../core/src/campaign/todo'
 import type { ConfigChangedEvent, HotkeyRegistration, OcrAvailability, OcrRegionPickTarget, RevealScanEvent, SettingsTabId, LegacySettingsTabId, UpdaterInfo } from '@ipc/types'
-import type { GamepadRecordEvent, LogEntry, LogSnapshot, PerfRendererReport, PerfState, PerfStateEvent, RuneshapeScanEvent, RuneshapeStats, RuneshapeUiState, ScanMaskReport, OverlayContentState, StashCursorEvent, StashDumpResult, StashScanEvent, StashStats } from '@ipc/types'
+import type { GamepadRecordEvent, LogEntry, LogSnapshot, PerfRendererReport, PerfState, PerfStateEvent, RuneshapeScanEvent, RuneshapeStats, RuneshapeUiState, ScanMaskReport, OverlayContentState, StashCursorEvent, RitualScanEvent, StashDumpResult, StashScanEvent, StashStats } from '@ipc/types'
 import type { FilterSyncActionResult, FilterSyncView } from '@ipc/types'
 import type { RegexBookmarkRunEvent, RegexPasteRequest, RegexPasteResult, RegexShareRequest } from '@ipc/types'
 import { shallowRef } from 'vue'
@@ -373,6 +373,7 @@ class HostTransport {
     return await window.host.ocrRevealAvailable()
   }
 
+
   // ---- WP-S2:在遊戲畫面上框選 OCR 區域(overlay 限定;預覽端 / 純瀏覽器 no-op) ----
   /** overlay 取得焦點(可點擊),框選層開啟時呼叫 */
   async overlayActivate (): Promise<void> { await window.host?.overlayActivate?.() }
@@ -395,6 +396,11 @@ class HostTransport {
 
   onStashCursor (cb: (e: StashCursorEvent) => void): () => void {
     return window.host?.onStashCursor?.(cb) ?? (() => {})
+  }
+
+  // ---- PoE2 祭祀面板價格(overlay 限定) ----
+  onRitualScanResult (cb: (e: RitualScanEvent) => void): () => void {
+    return window.host?.onRitualScanResult?.(cb) ?? (() => {})
   }
 
   async stashStats (): Promise<StashStats | undefined> {

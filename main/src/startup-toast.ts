@@ -11,7 +11,9 @@
  * - 頁面:`toastHtml` 產生自足的 HTML(內嵌 CSS、無腳本、CSP `default-src 'none'`),以 data URL 載入。
  */
 import { mergeTwoHotkeys } from '@ipc/KeyToCode'
+import type { HostConfigForMain } from '@ipc/types'
 import { normalizeHotkey } from './shortcut-actions'
+import type { RitualRefreshResult } from './ocr/ritual-scan'
 import { pickDisplayIndex, type PhysRect } from './ocr/overlay-shot'
 
 export type ToastLang = 'cmn-Hant' | 'en'
@@ -142,6 +144,8 @@ export interface ToastMessage {
   kind?: 'startup' | 'scan'
 }
 
+type OcrRegionConfig = Pick<HostConfigForMain, 'ocrRegion' | 'runeshapeRegion'>
+
 export type ScanToastKind = 'reveal' | 'rune' | 'stash'
 
 const SCAN_TOAST_STRINGS: Readonly<Record<ToastLang, { reveal: string, rune: string, stash: string, on: string, paused: string, sep: string }>> = {
@@ -160,11 +164,48 @@ export function scanToastMessage (lang: ToastLang, items: Array<{ kind: ScanToas
   return { lang, kind: 'scan', title: lines[0] ?? '', hint: lines.slice(1).join(' / ') }
 }
 
+/** 使用者按了繼續辨識 / 改了辨識區域,但內建辨識起不來(只顯示「已啟動」看不出為什麼沒反應) */
+export function ocrFailedToastMessage (lang: ToastLang): ToastMessage {
+  return lang === 'en'
+    ? { lang, title: 'Detection unavailable: built-in text recognition could not start', hint: 'See Settings › Auto recognition › OCR status' }
+    : { lang, title: '無法辨識:內建的辨識程式起不來', hint: '原因見 設定 › 自動辨識 的「OCR 狀態」' }
+}
+
+/** 啟動時的必要檢查:目前的設定會不會用到文字辨識(PoE1 倉庫價格不用) */
+export function needsOcr (cfg: Pick<HostConfigForMain, 'game' | 'revealAutoEnabled' | 'runeshapeEnabled'>, mode: 'overlay' | 'window'): boolean {
+  return mode === 'overlay' && cfg.game === 'poe2' && (cfg.revealAutoEnabled !== false || cfg.runeshapeEnabled === true)
+}
+
+/** 辨識區域(褻瀆 / 符文)有沒有改成新的框;第一次收到設定、清除區域都不算 */
+export function ocrRegionPicked (prev: OcrRegionConfig | null, next: OcrRegionConfig): boolean {
+  if (!prev) return false
+  return (['ocrRegion', 'runeshapeRegion'] as const).some(k => next[k] != null && JSON.stringify(next[k]) !== JSON.stringify(prev[k] ?? null))
+}
+
 /** 2026-10-15 倉庫價格熱鍵顯示模式:按熱鍵後連續幾次沒偵測到倉庫 → 已停止偵測(提示一次) */
 export function stashArmMissToastMessage (lang: ToastLang): ToastMessage {
   return lang === 'en'
     ? { lang, kind: 'scan', title: 'Stash prices: no stash detected', hint: '' }
     : { lang, kind: 'scan', title: '倉庫價格:沒有偵測到倉庫', hint: '' }
+}
+
+/** 2026-12-29 祭祀面板「重新辨識」熱鍵的結果(使用者回報按了沒反應) */
+export function ritualRefreshToastMessage (lang: ToastLang, r: RitualRefreshResult): ToastMessage {
+  const en = lang === 'en'
+  const make = (zh: [string, string?], e: [string, string?]): ToastMessage => ({ lang, title: (en ? e : zh)[0], hint: (en ? e : zh)[1] ?? '' })
+  switch (r.kind) {
+    case 'read': return make([`祭祀價格:已重新辨識,共 ${r.count} 件獎勵`], [`Ritual prices: read again, ${r.count} rewards`])
+    case 'hover': return make(['祭祀價格:把滑鼠移開獎勵後重新辨識', '遊戲說明框會蓋住其他獎勵'], ['Ritual prices: move the cursor off the rewards', 'The game tooltip covers other rewards'])
+    case 'none': return r.region
+      ? make(['祭祀價格:框選的區域內沒有找到面板', '面板位置變了的話,到 設定 › 自動辨識 重新框選或清除'], ['Ritual prices: no panel inside the marked area', 'Mark it again or clear it in Settings › Auto recognition'])
+      : make(['祭祀價格:沒有找到祭祀面板', '請先打開「恩賜之物」面板'], ['Ritual prices: no panel found', 'Open the Ritual favours panel first'])
+    case 'error': return make(['祭祀價格:讀取遊戲畫面失敗,請再試一次'], ['Ritual prices: could not read the game screen, please try again'])
+    case 'blocked': switch (r.block) {
+      case 'ui-open': return make(['祭祀價格:暫停中', '先關閉查價面板或設定視窗'], ['Ritual prices: paused', 'Close the price panel or settings first'])
+      case 'capture-black': return make(['祭祀價格:讀不到遊戲畫面', '請把遊戲改成無邊框視窗'], ['Ritual prices: the game screen is black', 'Set the game to windowed fullscreen'])
+      default: return make(['祭祀價格:目前無法辨識'], ['Ritual prices: not available right now'])
+    }
+  }
 }
 
 /** 2026-12-23 開啟程式時安裝上次下載好的新版 */
@@ -180,6 +221,13 @@ export function hotkeyTakenToastMessage (lang: ToastLang, keys: readonly string[
   return lang === 'en'
     ? { lang, title: `Hotkey in use by another app: ${keys.slice(0, 3).join(', ')}${more ? ' …' : ''}`, hint: 'Close that app or change the hotkey in Settings › Hotkeys. Retrying automatically' }
     : { lang, title: `熱鍵被其他程式佔用:${keys.slice(0, 3).join('、')}${more ? ' 等' : ''}`, hint: '關掉那個程式,或到 設定 › 熱鍵 換一組;放開後會自動恢復' }
+}
+
+/** 遊戲以系統管理員身分執行、本程式沒有 → 熱鍵送不進遊戲(顯示在遊戲所在螢幕;完整說明在 OverlayWindow 的對話框) */
+export function gameNoAccessToastMessage (lang: ToastLang): ToastMessage {
+  return lang === 'en'
+    ? { lang, title: 'Hotkeys unavailable: the game runs as administrator', hint: 'Quit ExileAppraiser, then run it as administrator' }
+    : { lang, title: '熱鍵無法使用:遊戲以系統管理員身分執行', hint: '請結束本程式,再以系統管理員身分執行' }
 }
 
 /** 啟動時發現設定檔損毀 */

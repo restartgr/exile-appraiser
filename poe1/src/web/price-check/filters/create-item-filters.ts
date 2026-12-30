@@ -3,11 +3,11 @@ import { ParsedItem, ItemCategory, ItemRarity } from '@/parser'
 import { MAGIC_ONLY_OR_UNIQUE_ITEM, CONSUMABLE_CRAFTABLE_ITEM, JEWELLERY } from '@/parser/meta'
 // exile-appraiser: 2026-10-15 魔法 / 稀有底材預設查 type
 import { ARMOUR, WEAPON } from '@/parser/meta'
-import { tradeTag } from '../trade/common'
 import { ModifierType } from '@/parser/modifiers'
 import { BaseType, ITEM_BY_REF, ITEM_BY_TRANSLATED } from '@/assets/data'
 import { CATEGORY_TO_TRADE_ID } from '../trade/pathofexile-trade'
 import { PERMANENT_SC } from '../../background/Leagues'
+import { rarityChoices } from '@exile-appraiser/core/games/rarity-choice'
 
 export const SPECIAL_SUPPORT_GEM = ['Empower Support', 'Enlighten Support', 'Enhance Support']
 
@@ -56,11 +56,9 @@ function createFiltersInner (
     searchExact: {},
     trade: {
       offline: false,
-      onlineInLeague: false,
-      merchantOnly: opts.merchantOnly &&
-        // these are Divination Cards, and some items at start of league
-        // that are on Currency Exchange but was not added to Bulk section of site yet
-        !(item.info.exchangeable && !item.info.tradeTag),
+      // exile-appraiser(2026-12-26): 一律照使用者的設定。上游對命運卡等(在通貨交易所買賣、沒有兌換代碼)強制改成含面對面交易,
+      // 結果設了「即刻購買」仍列出面對面的掛單;這類物品 0 筆時掛單卡會說明原因(price-panel/listing-hint.ts)
+      merchantOnly: opts.merchantOnly,
       listed: null,
       currency: opts.currency,
       league: opts.league,
@@ -91,10 +89,11 @@ function createFiltersInner (
     }
     return filters
   }
-  if (item.stackSize || tradeTag(item) || item.info.exchangeable) {
+  // exile-appraiser(2026-12-24): 不查以物易物 → 不能堆疊的不顯示「庫存」條件(上游看 tradeTag / exchangeable)
+  if (item.stackSize) {
     filters.stackSize = {
-      value: item.stackSize?.value || 1,
-      disabled: !(item.stackSize && item.stackSize.value > 1 && opts.activateStockFilter)
+      value: item.stackSize.value || 1,
+      disabled: !(item.stackSize.value > 1 && opts.activateStockFilter)
     }
   }
   if (item.category === ItemCategory.Invitation) {
@@ -376,6 +375,13 @@ function createFiltersInner (
       value: 'nonunique',
       disabled: false
     }
+  }
+
+  // exile-appraiser: 2026-12-25 GitHub issue #210:稀有度可改選(預設值照上游)
+  if (filters.rarity) {
+    filters.rarity.choices = rarityChoices(
+      item.category === ItemCategory.SanctumRelic ? 'magic-only'
+        : MAGIC_ONLY_OR_UNIQUE_ITEM.has(item.category!) ? 'no-rare' : 'any')
   }
 
   if (item.isMirrored) {

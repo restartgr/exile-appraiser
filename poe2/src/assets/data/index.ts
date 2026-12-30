@@ -82,9 +82,13 @@ export let RUNESHAPE_RECIPES: RuneshapeRecipesFile | undefined;
 // exile-appraiser: 去掉名稱標記(括號內沒有 #)與前面的一個空白;與 scripts/make-index-files.mjs stripNameMarkersPoe2 逐字相同
 export const stripNameMarkers = (s: string): string =>
   s.replace(/ ?[(（][^)）#]*[)）]/g, "");
+/** exile-appraiser: 去掉換行前後與頭尾的空白(資料沿用上游,同一句有的多一個空白;遊戲各版印法也不同,GitHub issue #222);與 scripts/make-index-files.mjs 的同名函式逐字相同 */
+export const tidyLines = (s: string): string =>
+  s.replace(/[ \t\r]*\n[ \t\r]*/g, "\n").trim();
 /** `s` 以 \0 開頭 = 去掉標記後的句子,只比帶標記的進階寫法(索引的 \0 鍵,同 PoE1)。 */
 function matcherHas(m: StatMatcher, s: string): boolean {
-  if (s[0] !== "\0") return m.string === s || m.advanced === s;
+  if (s[0] !== "\0")
+    return m.string === s || m.advanced === s || tidyLines(m.advanced ?? m.string) === s;
   return (
     m.advanced !== undefined &&
     m.advanced !== s.slice(1) &&
@@ -104,6 +108,9 @@ export let GRANTED_SKILLS_BY_NAME = new Map<string, GrantedSkill[]>();
 // exile-appraiser(2026-12-24,賽季規則 P31):交易站還沒列出、物品資料沒有的傳奇名(`data/poe2/unique-names.json`;語言無關,init() 載一次)。
 // 鍵 = 英文或繁中名;值 = 英文名,同一個譯名對到兩個英文名 = null(判不準,不認)。
 export let UNLISTED_UNIQUES = new Map<string, string | null>();
+// exile-appraiser(2026-12-24):官方通貨交易所買賣得到的物品英文名(`data/poe2/exchange-ids.json`;語言無關,init() 載一次)。
+// 這些物品不能標即刻購買 → 符文塑形不拿它們去查市集(`runeshape/trade-lookup.ts`);undefined = 沒讀到檔。
+export let CURRENCY_EXCHANGE_ITEMS: ReadonlySet<string> | undefined;
 
 export let STAT_BY_MATCH_STR: (
   name: string,
@@ -319,6 +326,7 @@ export async function init(lang: string) {
   await loadRuneshapeRecipes(); // exile-appraiser(WP-R2)
   await loadGrantedSkills(); // exile-appraiser(規則 P25)
   await loadUnlistedUniques(); // exile-appraiser(規則 P31)
+  await loadCurrencyExchangeItems(); // exile-appraiser(2026-12-24)
 
   let failed = false;
   const missing = [];
@@ -408,6 +416,18 @@ async function loadUnlistedUniques() {
     console.error("[uniques] 傳奇名稱表載入失敗,交易站還沒列出的傳奇會無法解析:", e);
   }
   UNLISTED_UNIQUES = byName;
+}
+
+/** exile-appraiser(2026-12-24):缺檔不擋啟動(符文自動查市集少了「交易所物品不查」的判斷),但要記錄。 */
+async function loadCurrencyExchangeItems() {
+  try {
+    const file = JSON.parse(await source().text("exchange-ids.json")) as { schema: number; ids: Record<string, string[]> };
+    if (file.schema !== 1) throw new Error(`不支援的 schema:${String(file.schema)}`);
+    CURRENCY_EXCHANGE_ITEMS = new Set(Object.keys(file.ids));
+  } catch (e) {
+    CURRENCY_EXCHANGE_ITEMS = undefined;
+    console.error("[exchange] 通貨交易所物品清單載入失敗,符文自動查市集會多查交易所物品(查不到掛單):", e);
+  }
 }
 
 export async function loadForLang(lang: string) {

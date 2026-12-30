@@ -1,0 +1,14 @@
+/** 祭祀面板價格的設定值(`Config.ts` 用;獨立一檔 = 設定不會連帶匯入 OCR 顯示邏輯)。 */
+/** 設定值;`auto` = 跟著介面語言(與符文徽章一致,2026-12-29) */
+export type RitualUnitLang = 'auto' | LabelLang
+export type LabelLang = 'en' | 'zh'
+export const RITUAL_UNIT_LANGS: readonly RitualUnitLang[] = ['auto', 'en', 'zh']
+export const normRitualUnitLang = (v: unknown): RitualUnitLang => v === 'zh' || v === 'en' ? v : 'auto'
+export const ritualLabelLang = (v: RitualUnitLang, uiLanguage: string): LabelLang => v === 'auto' ? (uiLanguage === 'en' ? 'en' : 'zh') : v
+/** 最低顯示價值:最高價格到這個數字才顯示(2026-12-29 使用者要求);0 = 全部顯示 */
+export interface RitualMin { value: number, unit: 'ex' | 'div' }
+export const RITUAL_MIN_UNITS: ReadonlyArray<RitualMin['unit']> = ['ex', 'div']
+export function normRitualMin (v: unknown): RitualMin {
+  const o = (v ?? {}) as Partial<RitualMin>
+  return { value: typeof o.value === 'number' && o.value > 0 && o.value <= 1e6 ? o.value : 0, unit: o.unit === 'div' ? 'div' : 'ex' }
+}

@@ -41,24 +41,32 @@ export function planLeadingNumber ({ zhStats }) {
 
 /**
  * 同一條詞綴的另一種繁中寫法,逐條列出依據。`current: true` = 新句是現行寫法、`old` 那句標 superseded;`negate: true` = 「減少」寫法,數值取負。
+ * `printed: true` = 有實機剪貼簿、而且 GGPK 的現行寫法也還會出現(同一條詞綴遊戲印兩種,#127 對 #122)→ 正則「物品詞綴數值」頁兩種都要命中:
+ *   `regex/scripts/gen-item-mod-forms.mjs` 讀這個欄位寫進 `data/regex/item-mod-forms.json` 的 `printed`(改完要重跑)。推論出來的句子不標。
  * - 賦予技能: 舉盾(GitHub issue #3 史瓦林):同一技能帶等級的寫法資料裡已是「賦予技能: 等級 # 舉盾」,不帶等級的還是舊譯名「展開護盾」
  */
 export const EXTRA_ZH_MATCHERS = [
   { ref: 'Grants Skill: Raise Shield', zh: '賦予技能: 舉盾', current: true, old: '賦予技能: 展開護盾', evidence: 'GitHub issue #3 + 資料「賦予技能: 等級 # 舉盾」' },
-  { ref: '#% increased Light Radius', zh: '照亮範圍增加#%', evidence: 'GitHub issue #122 實機剪貼簿(1.0.0.3 的 GGPK 仍是「增加#%照亮範圍」,沒有這個寫法)' },
-  { ref: '#% chance to double Projectiles of Merging Skills', zh: '融合技能有#%機率會使投射物數量變為兩倍', evidence: 'GitHub issue #129 實機剪貼簿(秘傳十字弓固定詞綴;#114 等的「有#%機率會使融合技能的…」也是實機寫法,兩種並存)' },
-  { ref: '#% chance to Pierce an Enemy', zh: '有+#%滿溢機率穿透一個目標', evidence: 'GitHub issue #131 #133 #141 實機剪貼簿(1.0 箭袋後綴;資料原本是「有#%滿溢機率穿透一名敵人」)' },
+  { ref: '#% increased Light Radius', zh: '照亮範圍增加#%', printed: true, evidence: 'GitHub issue #122 實機剪貼簿(1.0.0.3 的 GGPK 仍是「增加#%照亮範圍」,沒有這個寫法)' },
+  { ref: '#% chance to double Projectiles of Merging Skills', zh: '融合技能有#%機率會使投射物數量變為兩倍', printed: true, evidence: 'GitHub issue #129 實機剪貼簿(秘傳十字弓固定詞綴;#114 等的「有#%機率會使融合技能的…」也是實機寫法,兩種並存)' },
+  { ref: '#% chance to double Projectiles of Merging Skills', zh: '有#%機率會使融合技能的投射物數量變為兩倍', printed: true, evidence: 'GitHub issue #114 #116 #118 實機剪貼簿(規則 P18 已補,這裡只標 printed)' },
+  { ref: '#% chance to Pierce an Enemy', zh: '有+#%滿溢機率穿透一個目標', printed: true, evidence: 'GitHub issue #131 #133 #141 實機剪貼簿(1.0 箭袋後綴;資料原本是「有#%滿溢機率穿透一名敵人」)' },
   { ref: '#% of Damage taken during effect Recouped as Life', zh: '效果期間內#%的承受傷害會補償為生命', evidence: 'GitHub issue #138 實機剪貼簿(戰士之血)' },
   // 1.0.0.5 碑牌:遊戲印的寫法在 GGPK 描述檔(含 tablet_stat_descriptions)都找不到(資料是「增加#%地圖內的怪物群大小」等)
-  { ref: '#% increased Pack Size in Map', zh: '增加 #% 地圖內的怪物群大小', evidence: 'GitHub issue #151 實機剪貼簿(探險碑牌,數字兩側有空白)' },
-  { ref: 'Map contains #% increased number of Runic Monster Markers', zh: '增加 #% 地圖中含有的符文怪物印記的數量', evidence: 'GitHub issue #151 實機剪貼簿(探險碑牌)' },
-  { ref: 'Map has # additional random Modifier', zh: '地圖有#個額外隨機詞綴', evidence: 'GitHub issue #158 實機剪貼簿(輻照碑牌;資料是「地圖有#個額外詞綴」「…額外變動詞綴」)' },
+  { ref: '#% increased Pack Size in Map', zh: '增加 #% 地圖內的怪物群大小', printed: true, evidence: 'GitHub issue #151 實機剪貼簿(探險碑牌,數字兩側有空白)' },
+  { ref: 'Map contains #% increased number of Runic Monster Markers', zh: '增加 #% 地圖中含有的符文怪物印記的數量', printed: true, evidence: 'GitHub issue #151 實機剪貼簿(探險碑牌)' },
+  { ref: 'Map has # additional random Modifier', zh: '地圖有#個額外隨機詞綴', printed: true, evidence: 'GitHub issue #158 實機剪貼簿(輻照碑牌;資料是「地圖有#個額外詞綴」「…額外變動詞綴」)' },
+  // 2026-12-26:解析器已容忍數字旁的空白與「地圖中 / 地圖內」(stat-translations.ts looseChineseForms),#215 是給正則頁用的(遊戲搜尋要逐字);#216 不標 printed:英文句太長,物品詞綴數值頁本來就沒收這條(碑牌頁搜得到)
+  { ref: '#% increased Rarity of Items found', zh: '增加 #% 地圖內找到的物品稀有度', printed: true, evidence: 'GitHub issue #215 實機剪貼簿(神廟碑牌,數字兩側有空白)' },
+  { ref: '#% increased Stack size of Simulacrum Splinters found in Map', zh: '增加#%地圖中掉落的幻像斷片數量', evidence: 'GitHub issue #216 實機剪貼簿(譫妄碑牌;GGPK 1.0.1.2 是「地圖內掉落」)' },
   // 2026-12-23:以下三條在 1.0.0.5.3 客戶端的 GGPK 描述檔與台服交易站都沒有這種寫法,只有實機剪貼簿;「減少 / 增加」的另一句是推論
-  { ref: '#% increased Quantity of Waystones found in Map', zh: '增加 #% 地圖中找到的換界石數量', evidence: 'GitHub issue #178 實機剪貼簿(探險碑牌,數字兩側有空白)' },
+  { ref: '#% increased Quantity of Waystones found in Map', zh: '增加 #% 地圖中找到的換界石數量', printed: true, evidence: 'GitHub issue #178 實機剪貼簿(探險碑牌,數字兩側有空白)' },
   { ref: '#% reduced Magnitude of Ignite on you', zh: '減少#%你身上的點燃幅度', negate: true, evidence: 'GitHub issue #180 實機剪貼簿(銅鬚;資料是「減少#%你身上的點燃效果」)' },
   { ref: '#% reduced Magnitude of Ignite on you', zh: '增加#%你身上的點燃幅度', evidence: '由 #180 同一條詞綴推論' },
-  { ref: '#% increased Damage with Hits against Rare and Unique Enemies', zh: '擊中對稀有和傳奇敵人增加#%傷害', evidence: 'GitHub issue #182 實機剪貼簿(普洛斯彼羅之幣;資料是「擊中對稀有和傳奇增加#%傷害」)' },
-  { ref: '#% increased Damage with Hits against Rare and Unique Enemies', zh: '擊中對稀有和傳奇敵人減少#%傷害', negate: true, evidence: '由 #182 同一條詞綴推論' }
+  { ref: '#% increased Damage with Hits against Rare and Unique Enemies', zh: '擊中對稀有和傳奇敵人增加#%傷害', printed: true, evidence: 'GitHub issue #182 實機剪貼簿(普洛斯彼羅之幣;資料是「擊中對稀有和傳奇增加#%傷害」)' },
+  { ref: '#% increased Damage with Hits against Rare and Unique Enemies', zh: '擊中對稀有和傳奇敵人減少#%傷害', negate: true, evidence: '由 #182 同一條詞綴推論' },
+  { ref: 'Minions deal #% increased Damage with Command Skills', zh: '召喚物的號令技能增加#%造成的傷害', printed: true, evidence: 'GitHub issue #213 實機剪貼簿(精良腰帶前綴;1.0.1.2 的 GGPK 與台服交易站仍是「增加#%召喚物的號令技能造成的傷害」)' },
+  { ref: 'Minions deal #% increased Damage with Command Skills', zh: '召喚物的號令技能減少#%造成的傷害', negate: true, evidence: '由 #213 同一條詞綴推論' }
 ]
 
 /** 規則 P2:`EXTRA_ZH_MATCHERS` → 繁中多一個 matcher @returns {{ adds: any[] }} */
@@ -1662,6 +1670,81 @@ export function planRadiusForms ({ enStats, zhStats }) {
     }
   }
   return adds
+}
+
+/**
+ * 規則 P38(2026-12-26,GitHub issue #214 元素之章):一條詞綴由好幾個 stat 組成,GGPK 依「哪幾個有數值」印不同句子
+ * (只有點燃 / 只有感電 / 三種都有…),交易站只有一個 id、只列其中一句 → 其餘句子掛到同一列(標 superseded)。
+ * 規則 P12 對這種「用到的數值不同」一律拒收(同一個 id 的數值怎麼算看不出來),所以只收實測過的組:
+ * 元素地面那組的交易站數值 = 印出來的數值平均(匿名搜尋 min 47 max 48 的 10 件核對)。
+ */
+export const SLOT_FORM_STATS = [
+  'wind_skills_count_as_empowered_by_ignited_ground_chance_% wind_skills_count_as_empowered_by_shocked_ground_chance_% wind_skills_count_as_empowered_by_chilled_ground_chance_%'
+]
+/** @param {{ enStats: any[], zhStats: any[], ggpkNew: any[], toMatcherText: (t: string) => string, keys?: string[] }} o @returns {{ adds: any[], rejects: string[] }} */
+export function planSlotForms ({ enStats, zhStats, ggpkNew, toMatcherText, keys = SLOT_FORM_STATS }) {
+  /** @type {any[]} */ const adds = []; /** @type {string[]} */ const rejects = []
+  const owners = (/** @type {any[]} */ stats) => {
+    /** @type {Map<string, Set<string>>} */ const m = new Map()
+    for (const s of stats) for (const x of s.matchers ?? []) m.set(x.string, (m.get(x.string) ?? new Set()).add(s.ref))
+    return m
+  }
+  const en = owners(enStats); const zh = owners(zhStats)
+  for (const key of keys) {
+    const forms = ggpkNew.filter(r => r.en && r.key.startsWith(`${key}|`) && r.key.includes('|stat_descriptions.csd|'))
+      .map(r => ({ en: toMatcherText(r.en).trim(), zh: r.zh && toMatcherText(r.zh).trim() }))
+    const refs = new Set(forms.flatMap(f => [...(en.get(f.en) ?? [])]))
+    // 掛哪一列:資料裡 ref 就是其中一句的那列,要唯一
+    const own = [...refs].filter(ref => forms.some(f => f.en === ref))
+    if (own.length !== 1 || (en.get(own[0])?.size ?? 0) !== 1) { rejects.push(`${key}:資料裡對到 ${own.length} 列`); continue }
+    const [ref] = own
+    for (const f of forms) {
+      const other = [...(en.get(f.en) ?? []), ...(f.zh ? zh.get(f.zh) ?? [] : [])].find(r => r !== ref)
+      if (!f.zh || other) { rejects.push(`${f.en}:${f.zh ? `已是「${other}」的寫法` : '沒有繁中'}`); continue }
+      if (!en.has(f.en)) adds.push({ lang: 'en', ref, matcher: { string: f.en, superseded: true } })
+      if (!zh.has(f.zh)) adds.push({ lang: 'cmn-Hant', ref, matcher: { string: f.zh, superseded: true } })
+    }
+  }
+  return { adds, rejects }
+}
+
+/**
+ * 規則 P39(2026-12-27,GitHub issue #223 香爐聖物「減少#%怪物造成的傷害」):絲克瑪試煉聖物的詞綴寫在自己的描述檔
+ * (sanctum_relic_stat_descriptions),規則 P12 / P13 只讀物品描述檔 → 聖物專用的寫法一直補不到。
+ * 交易站每個 `sanctum.stat_*` 的英文句子在聖物描述檔找到唯一一組 stat → 那一組的句子都掛到擁有這個 id 的列(交易站現在用的那句是現行寫法,其餘標 superseded)。
+ * 正負號以交易站那句為準:交易站那句的 GGPK negate 與這句不同就相反。沒有 # 的(固定值)、多個 stat 的、句子已屬於別列的不收。
+ * @param {{ enStats: any[], zhStats: any[], ggpkNew: any[], tradeStats: Array<{ id: string, text: string }>, toMatcherText: (t: string) => string }} o
+ * @returns {{ adds: any[], rejects: string[] }}
+ */
+export function planRelicForms ({ enStats, zhStats, ggpkNew, tradeStats, toMatcherText }) {
+  /** @type {any[]} */ const adds = []; /** @type {string[]} */ const rejects = []
+  const text = (/** @type {string | null} */ t) => t ? toMatcherText(stripGgpkMarkup(t)).trim() : ''
+  const rows = ggpkNew.filter(r => r.en && r.key.includes('|sanctum_relic_stat_descriptions.csd|') && !r.key.split('|')[0].includes(' '))
+    .map(r => ({ stat: r.key.split('|')[0], en: text(r.en), zh: text(r.zh), neg: (r.handlers ?? []).some((/** @type {any} */ h) => h[0] === 'negate') }))
+  const sides = [{ lang: 'en', stats: enStats }, { lang: 'cmn-Hant', stats: zhStats }].map(({ lang, stats }) => {
+    /** @type {Map<string, Set<string>>} */ const owner = new Map()
+    for (const s of stats) for (const m of s.matchers ?? []) owner.set(m.string, (owner.get(m.string) ?? new Set()).add(s.ref))
+    return { lang: /** @type {'en' | 'cmn-Hant'} */ (lang), owner }
+  })
+  for (const e of tradeStats) {
+    if (!e.id.startsWith('sanctum.stat_')) continue
+    const own = enStats.filter(s => s.trade?.ids?.sanctum?.includes(e.id))
+    const bases = rows.filter(r => r.en === text(e.text))
+    if (own.length !== 1 || new Set(bases.map(b => b.stat)).size !== 1) continue
+    const [stat] = own; const [base] = bases
+    // 內部值的正負:交易站那句在資料裡帶 negate(交易站存正數)時,跟著翻
+    const flip = Boolean(stat.matchers.find((/** @type {any} */ m) => m.string === base.en)?.negate)
+    for (const r of rows.filter(r => r.stat === base.stat && r.en.includes('#'))) {
+      for (const { lang, owner } of sides) {
+        const string = lang === 'en' ? r.en : r.zh
+        if (!string || owner.get(string)?.has(stat.ref)) continue
+        if (owner.has(string)) { rejects.push(`${string}:已是「${[...(owner.get(string) ?? [])][0]}」的寫法`); continue }
+        owner.set(string, new Set([stat.ref]))
+        adds.push({ lang, ref: stat.ref, matcher: { string, ...((r.neg !== base.neg) !== flip ? { negate: true } : {}), ...(r === base ? {} : { superseded: true }) } })
+      }
+    }
+  }
+  return { adds, rejects }
 }
 
 /** 組合句的前綴:GGPK 只有後面那句(命定、範圍內天賦) */

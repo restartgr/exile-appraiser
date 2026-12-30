@@ -1,0 +1,103 @@
+{
+  "schema": 1,
+  "source": "well-of-souls-weapon-en-04.png",
+  "srcW": 900,
+  "srcH": 860,
+  "scale": 1,
+  "w": 900,
+  "h": 860,
+  "lang": "en-US",
+  "lines": [
+    {
+      "text": "THE WELL OF SOULS",
+      "x": 364.415,
+      "y": 70.415,
+      "w": 187.17,
+      "h": 16.17
+    },
+    {
+      "text": "ATTACKS WITH THIS WEAPON PENETRATE 25% FIRE",
+      "x": 193.99,
+      "y": 466.99,
+      "w": 530.02,
+      "h": 20.02
+    },
+    {
+      "text": "RESISTANCE",
+      "x": 397.875,
+      "y": 496.875,
+      "w": 119.25,
+      "h": 19.25
+    },
+    {
+      "text": "ADDS 28 TO 45 COLD DAMAGE",
+      "x": 304.76,
+      "y": 590.76,
+      "w": 309.48,
+      "h": 18.48
+    },
+    {
+      "text": "ADDS 23 TO 54 PHYSICAL DAMAGE",
+      "x": 281.645,
+      "y": 699.645,
+      "w": 353.71,
+      "h": 17.71
+    },
+    {
+      "text": "CONFIRM",
+      "x": 405.645,
+      "y": 789.645,
+      "w": 101.71000000000001,
+      "h": 17.71
+    }
+  ],
+  "locate": {
+    "scale": 1,
+    "w": 900,
+    "h": 860,
+    "lines": [
+      {
+        "text": "THE WELL OF SOULS",
+        "x": 364.415,
+        "y": 70.415,
+        "w": 187.17,
+        "h": 16.17
+      },
+      {
+        "text": "ATTACKS WITH THIS WEAPON PENETRATE 25% FIRE",
+        "x": 193.99,
+        "y": 466.99,
+        "w": 530.02,
+        "h": 20.02
+      },
+      {
+        "text": "RESISTANCE",
+        "x": 397.875,
+        "y": 496.875,
+        "w": 119.25,
+        "h": 19.25
+      },
+      {
+        "text": "ADDS 28 TO 45 COLD DAMAGE",
+        "x": 304.76,
+        "y": 590.76,
+        "w": 309.48,
+        "h": 18.48
+      },
+      {
+        "text": "ADDS 23 TO 54 PHYSICAL DAMAGE",
+        "x": 281.645,
+        "y": 699.645,
+        "w": 353.71,
+        "h": 17.71
+      },
+      {
+        "text": "CONFIRM",
+        "x": 405.645,
+        "y": 789.645,
+        "w": 101.71000000000001,
+        "h": 17.71
+      }
+    ]
+  }
+}

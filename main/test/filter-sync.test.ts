@@ -267,6 +267,7 @@ describe('FilterSyncService', () => {
   let logs: string[]
   let clock: ReturnType<typeof fakeClock>
   let cryptOk: boolean
+  let docsReads: number
 
   const fetch: SyncFetch = async (url, init) => {
     server.calls.push({ url, method: init.method, headers: init.headers, body: init.body })
@@ -277,7 +278,7 @@ describe('FilterSyncService', () => {
   const make = () => track(new FilterSyncService({
     baseUrl: 'http://localhost:5198',
     dataDir: path.join(tmp, 'userData', 'filter-sync'),
-    documentsDir: docs,
+    documentsDir: () => { docsReads += 1; return docs },
     fetch,
     crypt: {
       available: () => cryptOk,
@@ -313,6 +314,7 @@ describe('FilterSyncService', () => {
     logs = []
     clock = fakeClock()
     cryptOk = true
+    docsReads = 0
   })
   afterEach(() => { busyProbes.length = 0; fs.rmSync(tmp, { recursive: true, force: true }) })
 
@@ -324,6 +326,26 @@ describe('FilterSyncService', () => {
     await clock.advance(CHECK_INTERVAL_MS * 2)
     expect((await svc.checkNow()).ok).toBe(false)
     expect(server.calls).toEqual([])
+  })
+
+  it('沒配對完全不讀「文件」資料夾;配對後才讀,解除連結後又不讀(2026-12-26 使用者裁定)', async () => {
+    const svc = make()
+    await svc.load()
+    svc.scheduler.onStartup()
+    svc.scheduler.onGameStart()
+    await clock.advance(CHECK_INTERVAL_MS * 2)
+    await svc.checkNow()
+    expect((await svc.view()).folder).toBeNull()
+    expect(docsReads).toBe(0)
+    server.responses.push(pairBody(), filterResponse('v1'))
+    expect((await svc.pair('k7qm-2xpd')).ok).toBe(true)
+    await flush()
+    expect(docsReads).toBeGreaterThan(0)
+    server.responses.push(status(204))
+    await svc.unlink()
+    docsReads = 0
+    await svc.view()
+    expect(docsReads).toBe(0)
   })
 
   it('配對 → 下載寫入 → 304 → 新版覆蓋並備份 → 還原 → 解除連結', async () => {
@@ -572,6 +594,27 @@ describe('FilterSyncService', () => {
     await svc.checkNow(); await flush()
     expect(server.calls.at(-1)!.headers['If-None-Match']).toBeUndefined()
     expect(fs.readFileSync(path.join(custom, '我的過濾器.filter'), 'utf8')).toBe('v1')
+  })
+
+  it('剛配對(60 秒內)找不到資料夾,選好就立刻寫入;同一個資料夾不重抓;伺服器要求稍後再試時照舊等', async () => {
+    fs.rmSync(folder, { recursive: true })
+    const svc = make()
+    await paired(svc)
+    const custom = path.join(tmp, 'Custom')
+    fs.mkdirSync(custom)
+    server.responses.push(filterResponse('v1'))
+    expect((await svc.changeFolder(custom)).ok).toBe(true)
+    await flush()
+    expect(fs.readFileSync(path.join(custom, '我的過濾器.filter'), 'utf8')).toBe('v1')
+    const n = server.calls.length
+    await svc.changeFolder(custom); await flush()
+    expect(server.calls).toHaveLength(n)
+    await clock.advance(60_000)
+    server.responses.push(status(429, { 'retry-after': '40' }, '太頻繁'))
+    await svc.checkNow(); await flush()
+    fs.mkdirSync(folder, { recursive: true })
+    await svc.changeFolder(folder); await flush()
+    expect(server.calls).toHaveLength(n + 1)
   })
 
   it('本文位元組原樣寫入(含 BOM)', async () => {

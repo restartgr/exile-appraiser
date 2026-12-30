@@ -13,9 +13,11 @@ copyright: "Copyright © 2026 Hsiung-Shao. Includes code from Awakened PoE Trade
 npmRebuild: false
 files:
   - "package.json"
+  # 已打包進 main.js(build/updater-verifier.mjs 換掉用 PowerShell 的簽章驗證),套件本身不必再放一份
+  - "!node_modules/electron-updater/**"
   - from: "dist"
     to: "."
-    filter: ["main.js", "preload.js"]
+    filter: ["main.js", "preload.js", "ocr-worker.js", "gamepad-worker.js"]
   - from: "../renderer/dist"
     to: "."
 # MIT 要求著作權聲明**與授權全文**隨副本出貨;`copyright:` 只寫進 exe 的 VERSIONINFO,不算。
@@ -27,6 +29,10 @@ extraFiles:
     to: "NOTICE.md"
   - from: "../LICENSES"
     to: "LICENSES"
+# 內建辨識模組與模型(scripts/build-ocr.mjs):.node 與它要的 dll 不能放在 asar 裡
+extraResources:
+  - from: "dist/ocr"
+    to: "ocr"
 extraMetadata:
   main: "main.js"
 nsis:

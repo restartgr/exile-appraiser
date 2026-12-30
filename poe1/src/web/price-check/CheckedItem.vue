@@ -1,7 +1,7 @@
 <!--
   移植自 Awakened PoE Trade(SnosMe,MIT)經繁中 fork awakened-poe-trade-zh-TW(Hsiung-Shao,MIT)`renderer/src/web/price-check/CheckedItem.vue`。
-  2026-10-14 B 改版:本檔呈現層已重寫 —— 頂端價格區 = renderer `price-panel/PriceHero.vue`(通貨:PriceTrend 的「市價」卡 +
-  StackValue「你的這一疊」卡,移到篩選器上方)。一般物品的「建議售價」價格區使用者看過實機後移除(2026-10-14),
+  2026-10-14 B 改版:本檔呈現層已重寫 —— 頂端價格區 = renderer `price-panel/CurrencyPrices.vue`(通貨:PriceTrend 掛的「市價」卡,
+  2026-12-26 起 poe.ninja / 通貨交易所 / 你的這一疊同一張)。一般物品的「建議售價」價格區使用者看過實機後移除(2026-10-14),
   一般物品只看掛單卡(標題列「最低」)。查詢組法、搜尋時機不變。
 -->
 <template>
@@ -12,9 +12,6 @@
     <price-trend
       :item="item"
       :filters="itemFilters" />
-    <stack-value :filters="itemFilters" :item="item"/>
-    <!-- exile-appraiser: 官方通貨交易所每小時成交(2026-12-19) -->
-    <exchange-card game="poe1" :ref-name="item.info.refName" :item-icon="item.info.icon" :item-name="item.info.name" />
     <filters-block
       ref="filtersComponent"
       :filters="itemFilters"
@@ -24,23 +21,17 @@
       @preset="selectPreset"
       @submit="doSearch = true" />
     <trade-listing
-      v-if="tradeAPI === 'trade' && doSearch"
+      v-if="doSearch"
       ref="tradeService"
       :filters="itemFilters"
       :stats="itemStats"
-      :item="item"
-      @reset="resetTradeResults" />
-    <trade-bulk
-      v-if="tradeAPI === 'bulk' && doSearch"
-      ref="tradeService"
-      :filters="itemFilters"
       :item="item"
       @reset="resetTradeResults" />
     <div v-if="!doSearch" class="flex justify-between items-center">
       <div class="flex w-40" @mouseenter="handleSearchMouseenter">
         <button class="btn" @click="doSearch = true" style="min-width: 5rem;">{{ t('Search') }}</button>
       </div>
-      <trade-links v-if="tradeAPI === 'trade'"
+      <trade-links
         :get-link="makeTradeLink" />
     </div>
     <p v-if="showComplexityHint" :class="$style.complexityHint">
@@ -57,21 +48,18 @@
 
 <script lang="ts">
 // exile-appraiser: 移除 PricePrediction 與贊助區塊(showPredictedPrice / showSupportLinks);DustValue(拆粉量 + poe.ninja dust/chaos)2026-12-06 起改由 renderer App.vue 畫在神聖石匯率列旁(使用者裁定);overlay 型別改 @/web alias;交易站網址 ?q= 改 encodeURIComponent
-// exile-appraiser(第 24 步):PriceTrend(通貨價格區:兌換價、7 天走勢、每小時成交量)/ StackValue 加回,只對 poe.ninja exchange 類顯示;
-// 台服與沒有 ninja 價的物品整塊不顯示(元件內判斷)。PricePrediction 仍不做 → 不再用 v-else 掛在它後面
+// exile-appraiser(第 24 步):PriceTrend(通貨價格區)加回;哪些物品顯示由元件內判斷。
+// PricePrediction 仍不做 → 不再用 v-else 掛在它後面
 import { defineComponent, PropType, watch, ref, nextTick, computed, ComponentPublicInstance } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { ItemRarity, ItemCategory, ParsedItem } from '@/parser'
 import TradeListing from './trade/TradeListing.vue'
-import TradeBulk from './trade/TradeBulk.vue'
 import TradeLinks from './trade/TradeLinks.vue'
-import { apiToSatisfySearch, getTradeEndpoint } from './trade/common'
+import { getTradeEndpoint } from './trade/common'
 import FiltersBlock from './filters/FiltersBlock.vue'
 import { createPresets } from './filters/create-presets'
 import FilterName from './filters/FilterName.vue'
 import PriceTrend from './trends/PriceTrend.vue'
-import ExchangeCard from '@/web/price-panel/ExchangeCard.vue'
-import StackValue from './expected-value/StackValue.vue'
 import { CATEGORY_TO_TRADE_ID, createTradeRequest } from './trade/pathofexile-trade'
 import { queryComplexity } from './trade/query-complexity'
 import { AppConfig } from '@/web/Config'
@@ -84,13 +72,10 @@ export default defineComponent({
   name: 'CheckedItem',
   components: {
     TradeListing,
-    TradeBulk,
     TradeLinks,
     FiltersBlock,
     FilterName,
-    PriceTrend,
-    ExchangeCard,
-    StackValue
+    PriceTrend
   },
   props: {
     item: {
@@ -119,9 +104,7 @@ export default defineComponent({
     })
     const itemStats = computed(() => presets.value.presets.find(preset => preset.id === presets.value.active)!.stats)
     const doSearch = ref(false)
-    const tradeAPI = ref<'trade' | 'bulk'>('bulk')
-
-    // TradeListing.vue OR TradeBulk.vue
+    // TradeListing.vue
     const tradeService = ref<{ execSearch(): void } | null>(null)
     // FiltersBlock.vue
     const filtersComponent = ref<ComponentPublicInstance>(null!)
@@ -166,14 +149,10 @@ export default defineComponent({
           (item.isVeiled)
         )
       }
-
-      tradeAPI.value = apiToSatisfySearch(props.item, itemStats.value, itemFilters.value)
     }, { immediate: true })
 
     watch(() => [props.item, doSearch.value], () => {
       if (doSearch.value === false) return
-
-      tradeAPI.value = apiToSatisfySearch(props.item, itemStats.value, itemFilters.value)
 
       // NOTE: child `trade-xxx` component renders/receives props on nextTick
       nextTick(() => {
@@ -227,7 +206,6 @@ export default defineComponent({
       itemFilters,
       itemStats,
       doSearch,
-      tradeAPI,
       tradeService,
       filtersComponent,
       show,

@@ -23,6 +23,11 @@ describe('installer.nsh', () => {
     expect(nsh).toMatch(/eaFindGame \$R7\s+\$\{if\} \$\{Silent\}\s+\$\{andIf\} \$\{isUpdated\}\s+\$\{andIf\} \$R7 == 0/)
     expect(nsh.indexOf('SetForegroundWindow(p R8)')).toBeGreaterThan(nsh.lastIndexOf('Banner::show'))
   })
+  // 2026-12-28 使用者裁定:語言包有問題才需要裝 → 安裝檔不問、不檢查,由程式在確定缺少時提示
+  it('安裝檔不碰 Windows 的語言包', () => {
+    expect(nsh).not.toMatch(/ocr|language pack|語言包/i)
+    expect(fs.existsSync(path.join(root, 'build/ocr-pack.ps1'))).toBe(false)
+  })
   it('更新小視窗的文字放得下(視窗大小固定,太長會被切掉:2026-12-23 使用者截圖)', () => {
     const shows = [...nsh.matchAll(/Banner::show \/set 76 "([^"]+)" "([^"]+)"/g)]
     expect(shows).toHaveLength(2)

@@ -1,7 +1,8 @@
 // 啟動時「已在背景執行」提示的純邏輯(main/src/startup-toast.ts):是否顯示、更新後首次、訊息組字、HTML、位置。
+import { readFileSync, readdirSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import {
-  STARTUP_ATTACH_GRACE_MS, TOAST_MARGIN, TOAST_SIZE, compareVersions, escapeHtml, isFirstRunAfterUpdate, parseLastRun, priceCheckHotkeyLabel,
+  STARTUP_ATTACH_GRACE_MS, TOAST_MARGIN, TOAST_SIZE, compareVersions, escapeHtml, gameNoAccessToastMessage, isFirstRunAfterUpdate, needsOcr, ocrFailedToastMessage, ocrRegionPicked, parseLastRun, priceCheckHotkeyLabel,
   scanToastMessage, serializeLastRun, shouldShowGameAttachToast, shouldShowStartupToast, toastBounds, toastHtml, toastLang, toastMessage,
   toastWorkArea, type GameAttachToastEnv, type ToastStartupEnv
 } from '../src/startup-toast'
@@ -166,6 +167,30 @@ describe('shouldShowGameAttachToast', () => {
   })
 })
 
+describe('內建辨識起不來的提示(使用者操作辨識時)', () => {
+  it('兩語都指到設定頁', () => {
+    expect(ocrFailedToastMessage('cmn-Hant')).toMatchObject({ title: expect.stringContaining('起不來'), hint: expect.stringContaining('自動辨識') })
+    expect(ocrFailedToastMessage('en').hint).toContain('Auto recognition')
+  })
+  it('啟動檢查只在會用到辨識時做:PoE2 + overlay + 至少開一種', () => {
+    const on = { game: 'poe2', revealAutoEnabled: true, runeshapeEnabled: false } as const
+    expect(needsOcr(on, 'overlay')).toBe(true)
+    expect(needsOcr({ ...on, revealAutoEnabled: false, runeshapeEnabled: true }, 'overlay')).toBe(true)
+    expect(needsOcr({ ...on, revealAutoEnabled: false }, 'overlay')).toBe(false)
+    expect(needsOcr(on, 'window')).toBe(false)
+    expect(needsOcr({ ...on, game: 'poe1' }, 'overlay')).toBe(false)
+  })
+  it('只有框了新的區域才算;啟動第一份設定、其他設定變動、清除區域都不算', () => {
+    const a = { x: 0, y: 0, w: 0.3, h: 0.5 }
+    const b = { ...a, w: 0.4 }
+    expect(ocrRegionPicked(null, { ocrRegion: null, runeshapeRegion: a })).toBe(false)
+    expect(ocrRegionPicked({ ocrRegion: null, runeshapeRegion: a }, { ocrRegion: null, runeshapeRegion: { ...a } })).toBe(false)
+    expect(ocrRegionPicked({ ocrRegion: null, runeshapeRegion: a }, { ocrRegion: null, runeshapeRegion: b })).toBe(true)
+    expect(ocrRegionPicked({}, { ocrRegion: a, runeshapeRegion: null })).toBe(true)
+    expect(ocrRegionPicked({ ocrRegion: a, runeshapeRegion: b }, { ocrRegion: null, runeshapeRegion: null })).toBe(false)
+  })
+})
+
 // 第 16 步:辨識開關通知
 describe('scanToastMessage', () => {
   it('單行(繁中 / 英文)', () => {
@@ -194,5 +219,21 @@ describe('scanToastMessage', () => {
     expect(two).toContain('lang="en"')
     // 啟動提示照舊是 startup 樣式
     expect(toastHtml(toastMessage({ lang: 'en', version: '1.0.0', hotkey: null, updated: false }), null)).toContain('data-toast="startup"')
+  })
+})
+
+// 使用者回報:裝好後熱鍵與系統匣的「在瀏覽器開啟設定」都沒反應。同步的錯誤框沒關之前整個 main 停住,又常被遊戲蓋住
+describe('遊戲以系統管理員身分執行', () => {
+  it('提示兩語都說明原因與處理方式', () => {
+    expect(gameNoAccessToastMessage('cmn-Hant').title).toContain('系統管理員')
+    expect(gameNoAccessToastMessage('cmn-Hant').hint).toContain('系統管理員')
+    expect(gameNoAccessToastMessage('en').title).toContain('administrator')
+  })
+  it('main 不使用會停住整個行程的同步對話框', () => {
+    const dir = new URL('../src/', import.meta.url)
+    const files = (readdirSync(dir, { recursive: true }) as string[]).filter(f => f.endsWith('.ts'))
+    expect(files.length).toBeGreaterThan(20)
+    const bad = files.filter(f => /dialog\.(showErrorBox|show\w+Sync)\s*\(/.test(readFileSync(new URL(f.replace(/\\/g, '/'), dir), 'utf8')))
+    expect(bad).toEqual([])
   })
 })

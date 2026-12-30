@@ -12,9 +12,10 @@
 import { shallowRef } from 'vue'
 import type { RuneshapeScanEvent, RuneshapeTimings } from '@ipc/types'
 import type { Poe2RuneTradeEntry, Poe2RuneTradeFilter, Poe2RuneTradeSummary } from '@poe2-entry'
-import type { PriceOfResult } from '../background/price-of'
+import type { PriceOfHit } from '../background/price-of'
 import { displayOcrText } from '../ocr-lang'
 import { BADGE_GAP_PX } from './ocr-reveal'
+import type { RunePriceResult } from './rune-price'
 import type { FixedUnit, PriceUnit } from './rune-unit'
 
 /** 最近一次掃描事件的耗時(設定頁「最近耗時」顯示;main 另有 `runeshape-stats` 平均) */
@@ -85,25 +86,32 @@ export interface MatchedRow {
   kind?: 'gem' | 'skill' | 'support' | 'item' | 'recipe'
   /** 目前語系名稱(台服查詢用、卡片標題) */
   name?: string
-  tradeTag?: string
 }
 
 /** 對不到名稱的列原文(重名對得到、只是分不出哪個 → 不算;「未發現」、面板外的不算) */
 export const unreadTexts = (rows: readonly MatchedRow[]): string[] =>
   rows.filter(r => !r.refName && !r.ambiguous?.length && !r.undiscovered && !r.offPanel).map(r => r.text)
 
+/** 徽章的一列 = 一個來源的價格 */
+export interface RunePriceLine {
+  source?: PriceOfHit['source']
+  /** 總價 */
+  total: { value: string, unit: string }
+  /** 數量 > 1 時的單價 */
+  each?: { value: string, unit: string }
+  lowConfidence: boolean
+}
+
 export interface RuneBadgeView {
   key: string
   left: number
   top: number
   kind: 'price' | 'loading' | 'no-price' | 'unmatched'
-  /** kind = price:總價 */
-  total?: { value: string, unit: string }
-  /** 數量 > 1 時的單價 */
-  each?: { value: string, unit: string }
+  /** kind = price:一個來源一列(交易所在前);其他 = 空 */
+  lines: RunePriceLine[]
   quantity: number
+  /** 依最高的那個總價 */
   tier: PriceTier
-  lowConfidence: boolean
   /** 名稱是模糊命中(UI 標「≈」) */
   approx: boolean
   /**
@@ -112,8 +120,6 @@ export interface RuneBadgeView {
    * `no-source` = 台服,poe.ninja 沒有台服價格
    */
   noPrice?: 'gem' | 'not-listed' | 'recipe' | 'untradable' | 'no-source'
-  /** kind = price 且價格退回 poe.ninja(通貨交易所這一小時沒有成交)→ 標「ninja」 */
-  fromNinja?: boolean
   /** 自動查交易站(無 ninja 價且列可查)→ 查詢計畫的快取鍵 */
   tradeKey?: string
   /** 列在 rows 裡的索引(排入佇列時找回原列) */
@@ -127,7 +133,7 @@ export interface RuneBadgeView {
 
 export function layoutRunePrices (
   rows: readonly MatchedRow[],
-  priceOf: (refName: string, level?: number) => PriceOfResult,
+  priceOf: (refName: string, level?: number) => RunePriceResult,
   client: { w: number, h: number },
   viewport: { w: number, h: number },
   th: RuneThresholds,
@@ -163,7 +169,7 @@ export function layoutRunePrices (
       left: Math.round(rightEdge * sx + BADGE_GAP_PX),
       top: Math.round((r.y + r.h / 2) * sy),
       quantity: r.quantity,
-      lowConfidence: false,
+      lines: [],
       approx: r.match === 'fuzzy',
       refName: r.refName
     }
@@ -182,21 +188,28 @@ export function layoutRunePrices (
     if (p.status !== 'ok') return { ...base, kind: 'no-price' as const, tier: 'low' as const, noPrice: 'not-listed' as const }
     const qty = Math.max(1, r.quantity)
     const rates = { exalted: p.exalted != null ? p.chaos / p.exalted : undefined, divine: p.divine != null ? p.chaos / p.divine : undefined }
-    const total = pickUnit(p.chaos * qty, rates, fixed)
-    const view: RuneBadgeView = {
-      ...base,
-      kind: 'price',
-      total: { value: formatAmount(total.value), unit: total.unit },
-      tier: priceTier(p.exalted != null ? p.exalted * qty : undefined, th),
-      lowConfidence: p.lowConfidence
+    const hits: PriceOfHit[] = 'also' in p && p.also ? [p, p.also] : [p]
+    const top = Math.max(...hits.map(h => h.chaos))
+    // 兩個來源用同一種單位(看較高的那個),才能直接比
+    const amount = (chaos: number, n: number) => {
+      const u = pickUnit(top * n, rates, fixed)
+      return { value: formatAmount(top > 0 ? u.value * chaos / top : 0), unit: u.unit }
     }
-    if (p.source === 'ninja') view.fromNinja = true
-    if (qty > 1) {
-      const each = pickUnit(p.chaos, rates, fixed)
-      view.each = { value: formatAmount(each.value), unit: each.unit }
-    }
-    return view
+    const lines = hits.map(h => {
+      const line: RunePriceLine = { total: amount(h.chaos, qty), lowConfidence: h.lowConfidence }
+      if (h.source) line.source = h.source
+      if (qty > 1) line.each = amount(h.chaos, 1)
+      return line
+    })
+    return { ...base, kind: 'price', lines, tier: priceTier(rates.exalted ? top / rates.exalted * qty : undefined, th) }
   }
+}
+
+/** 兩列徽章(行高 1.2 × 2 + 上下留白)不蓋到隔壁獎勵條的最大字級(CSS px);只有一列 = 不限 */
+export function runeFitFontPx (badges: readonly Pick<RuneBadgeView, 'top'>[]): number | undefined {
+  const tops = badges.map(b => b.top).sort((a, b) => a - b)
+  const pitch = Math.min(...tops.slice(1).map((t, i) => t - tops[i]).filter(d => d > 0))
+  return Number.isFinite(pitch) ? Math.max(8, Math.floor((pitch - 4) / 2.4 * 10) / 10) : undefined
 }
 
 // ---------------- 自動查市集(docs/runeshape.md「自動查市集」) ----------------
@@ -276,7 +289,7 @@ export type Translate = (key: string, args?: Record<string, unknown>) => string
 
 /**
  * 徽章上的關鍵篩選短字(徽章不能點,完整篩選寫在 log 與 docs/runeshape.md):
- * 技能寶石帶等級 → `L20`;技能 / 輔助沒寫等級 → `等級不限`;其他(物品 search / bulk)不標。
+ * 技能寶石帶等級 → `L20`;技能 / 輔助沒寫等級 → `等級不限`;其他物品不標。
  * 未汙染、品質 0 每一筆寶石查詢都帶,不另標。
  */
 export function runeTradeShortFilter (filters: readonly Poe2RuneTradeFilter[], t: Translate): string | undefined {
@@ -306,22 +319,12 @@ export interface RuneTradeBadge {
   unit?: string
   /** 筆數 < 3(主價是最低價)→ 標「少」 */
   few: boolean
-  /** 台服大宗掛單的總筆數:有值 = 只是開價、不是行情(`isAskOnly`),改標「掛單 X(N 筆)」警示樣式 */
-  asks?: number
   /** status = price 且已換算崇高石:依 主價 × 數量 的三段(`runeTradeTier`,呼叫端填);其他 = undefined */
   tier?: PriceTier
   /** 關鍵篩選短字(`runeTradeShortFilter`) */
   short?: string
   /** 整枚徽章的文字(log / 測試 / data 屬性用):`市 80 崇高 · L20`、`市 … · 等級不限` */
   text: string
-}
-
-/**
- * 台服大宗兌換(2026-12-22 使用者裁定「保留但標警示」):交易站只有零星幾筆、幾乎都隨手標 1 神聖,又沒有交易所 / poe.ninja 可比對
- * → 不能當行情看。技能寶石走 search,不在此列。
- */
-export function isAskOnly (filters: readonly Poe2RuneTradeFilter[]): boolean {
-  return filters.some(f => f.id === 'realm' && f.value === 'tw') && filters.some(f => f.id === 'mode' && f.value === 'bulk')
 }
 
 /**
@@ -332,9 +335,7 @@ export function runeTradeBadge (
   entry: Pick<Poe2RuneTradeEntry, 'state'> | undefined,
   display: RuneTradeDisplay | undefined,
   filters: readonly Poe2RuneTradeFilter[],
-  t: Translate,
-  /** 掛單總筆數(只有 `isAskOnly` 時用) */
-  total?: number
+  t: Translate
 ): RuneTradeBadge {
   const short = runeTradeShortFilter(filters, t)
   const mkt = t('ppz.runeshape.trade.market_short')
@@ -342,10 +343,6 @@ export function runeTradeBadge (
   const state = entry?.state ?? 'queued'
   if (state === 'done' && display?.headline != null) {
     const unit = display.known ? t(`ppz.runeshape.unit_${display.unit}`) : display.unit
-    if (total != null && isAskOnly(filters)) {
-      const text = `${t('ppz.runeshape.trade.ask_short')} ${display.headline} ${unit} ${t('ppz.runeshape.trade.ask_count', { n: total })}${tail}`
-      return { status: 'price', value: display.headline, unit, few: false, asks: total, short, text }
-    }
     const few = !display.isMedian
     const fewText = few ? ` ${t('ppz.runeshape.trade.few_short')}` : ''
     return { status: 'price', value: display.headline, unit, few, short, text: `${mkt} ${display.headline} ${unit}${fewText}${tail}` }

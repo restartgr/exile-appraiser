@@ -73,10 +73,11 @@
           <span class="num fs-path" :title="view.folder ?? ''" data-filter-sync="folder-path">{{ view.folder ?? '—' }}</span>
           <span class="fs-tag">{{ view.folderCustom ? t('ppz.filter_sync.folder_custom') : t('ppz.filter_sync.folder_default') }}</span>
           <span v-if="view.folder && !view.folderExists" class="warn-text" data-filter-sync="folder-missing">{{ t('ppz.filter_sync.folder_missing') }}</span>
-          <button class="btn sm" data-action="filter-sync-folder" :disabled="busy" @click="run('folder', false)">{{ t('ppz.filter_sync.folder_change') }}</button>
+          <button class="btn sm" :class="{ primary: folderLost }" data-action="filter-sync-folder" :disabled="busy" @click="run('folder', false)">{{ folderLost ? t('ppz.filter_sync.folder_pick') : t('ppz.filter_sync.folder_change') }}</button>
           <button v-if="view.folderCustom" class="btn ghost sm" data-action="filter-sync-folder-reset" :disabled="busy" @click="run('folder', true)">{{ t('ppz.filter_sync.folder_reset') }}</button>
         </div>
       </div>
+      <p v-if="folderLost" class="note" data-filter-sync="folder-pick-hint">{{ t('ppz.filter_sync.folder_pick_hint') }}</p>
     </section>
 
     <section v-if="view.file" class="card" data-filter-sync="backups">
@@ -146,6 +147,7 @@ export default defineComponent({
       const r = await run('pair', code.value)
       if (r?.ok) code.value = ''
     }
+    const folderLost = computed(() => view.value != null && !view.value.folderExists)
     const openSite = () => { void Host.openExternal(FILTER_SITE) }
     async function unlink () {
       await run('unlink')
@@ -183,7 +185,7 @@ export default defineComponent({
       if (tick) clearInterval(tick)
     })
 
-    return { t, available, view, error, busy, code, confirmUnlink, openSite, fmt, sizeText, run, pair, unlink, lastCheckText, lastUpdateText, manualWait }
+    return { t, available, view, error, busy, code, confirmUnlink, folderLost, openSite, fmt, sizeText, run, pair, unlink, lastCheckText, lastUpdateText, manualWait }
   }
 })
 </script>

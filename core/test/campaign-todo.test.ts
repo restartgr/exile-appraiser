@@ -24,6 +24,24 @@ const areas = (s: string) => s.split(' ').map(area)
 const pair = (): GuideLogEvent[] => { const t = at(); return [{ k: 'points', set: false, pos: 0, at: t }, { k: 'points', set: true, pos: 0, at: t }] }
 const pre = '2026/12/12 04:50:14 1169567156 3ef23181 [INFO Client 43208] '
 
+describe('同一張支線圖有兩個入口(第 5 章逸樂之窟)', () => {
+  const { run } = setup(g2)
+  const door = '側門進逸樂之窟：2 點武器套裝天賦點'; const later = '逸樂之窟的入口：2 點武器套裝天賦點'
+  // 失敗代表:側門打過的人走到地窖迴廊,還會看到一條叫他再去一次的待辦
+  it('從側門打過 → 地窖迴廊那條也算完成', () => {
+    expect(run(areas('G5_9 G5_10 G5_4 G5_10 G5_11 G5_12')).names).toEqual(expect.arrayContaining([door, later]))
+  })
+  it('進度未知時第一個進的就是逸樂之窟 → 後面那條也算完成', () => {
+    expect(run(areas('G5_4 G5_10 G5_11 G5_12')).names).toContain(later)
+  })
+  it('從地窖迴廊進去 → 打勾;兩邊都沒進去 → 都不打勾', () => {
+    expect(run(areas('G5_9 G5_10 G5_11 G5_12 G5_4')).names).toContain(later)
+    const none = run(areas('G5_9 G5_10 G5_11 G5_12 G5_13')).names
+    expect(none).not.toContain(later)
+    expect(none).not.toContain(door)
+  })
+})
+
 describe('Client.txt 句型', () => {
   const p = (s: string) => parseTodoLine(pre + s, t => t === normLine('終於……團聚了……'))
   it('獎勵訊息(兩語)', () => {
@@ -70,6 +88,30 @@ describe('PoE2 自動打勾', () => {
   it('頭目台詞', () => {
     const r = s.run([...areas('G1_1 G1_town G1_2 G1_4 G1_5 G1_6 G1_7'), { k: 'line', text: normLine(g2.lines!.BitterGuyDeath.zh!), pos: 0, at: at() }])
     expect(r.names).toEqual(expect.arrayContaining(['政務官．德雷文', '配偶．阿席妮雅', '守墓者：拿戒指']))
+  })
+  // 第四章 1.0(2026-12-25 使用者回報;順序與台詞照使用者 12/12 的 Client.txt)
+  it('第四章:武器部件照「第幾個」說話、不分島 → 只勾人所在的那一區;先去過的阿拉塔斯 / 尼加卡努不算做完', () => {
+    const say = (id: string): GuideLogEvent => ({ k: 'line', text: normLine(g2.lines![id].zh!), pos: clock, at: at() })
+    const piece = (n: string) => say(`SinA4_Wild_${n}PieceAfterConvo`)
+    const act4 = (r: { done: Set<string> }) => [...r.done].filter(k => k.startsWith('4:')).map(k => { const it = s.items.find(x => x.key === k)!; return `${s.steps[it.idx].step.area} ${it.text!.zh}` })
+    const toSiren = [
+      ...areas('G4_town G4_1_1 G4_1_2'), say('Matiki_Wild_Krutog_OpenCage_Random'), ...areas('G4_town G4_4_1 G4_4_2 G4_4_3 G4_4_1 G4_8a G4_town G4_11_1a G4_3_1 G4_3_2'),
+      say('SirenBoss_Death_01'), piece('First')
+    ]
+    const siren = act4(s.run(toSiren))
+    expect(siren).toEqual(expect.arrayContaining(['G4_1_2 克魯托克', 'G4_1_2 打開牢籠救出馬提奇', 'G4_1_2 回城跟馬提奇講話', 'G4_3_2 海妖．黛莫拉', 'G4_3_2 武器部件交給黑衣幽魂']))
+    for (const x of ['G4_5_2 囚犯，武器部件交給黑衣幽魂', 'G4_7 天之禍殃，武器部件交給黑衣幽魂', 'G4_7 回城跟黑衣幽魂、瑪寇魯講話', 'G4_8a 跟著傳道士進教堂', 'G4_10 回家前往尼加卡努']) expect(siren).not.toContain(x)
+    // 走去伯勞鳥之島 ≠ 監獄打完
+    expect(act4(s.run([...toSiren, ...areas('G4_town G4_5_1 G4_5_2 G4_town G4_7')]))).not.toContain('G4_5_2 囚犯，武器部件交給黑衣幽魂')
+    const all = act4(s.run([
+      ...toSiren, ...areas('G4_town G4_5_1 G4_5_2'), piece('Second'), ...areas('G4_town G4_7'), piece('Third'),
+      ...areas('G4_town G4_8b'), say('Lorandis_Wild_Church_One'), ...areas('G4_10'), say('TwilightOverlordBoss_Death'), ...areas('G4_town G4_11_1b'), say('RhodriA4_Wild_NgakanuHostile')
+    ]))
+    expect(all).toEqual(expect.arrayContaining(['G4_5_2 囚犯，武器部件交給黑衣幽魂', 'G4_7 天之禍殃，武器部件交給黑衣幽魂', 'G4_7 回城跟黑衣幽魂、瑪寇魯講話', 'G4_8a 跟著傳道士進教堂', 'G4_10 回家前往尼加卡努']))
+    // 換順序跑也一樣:第一個部件在伯勞鳥之島拿
+    const shrike = act4(s.run([...areas('G4_town G4_2_1 G4_2_2 G4_town G4_7'), piece('First')]))
+    expect(shrike).toContain('G4_7 天之禍殃，武器部件交給黑衣幽魂')
+    expect(shrike).not.toContain('G4_3_2 武器部件交給黑衣幽魂')
   })
   it('終局地圖裡得到的點數不算', () => {
     expect(s.run([...areas(act1 + ' MapHiddenGrotto'), ...pair()]).names.filter(n => /天賦點/.test(n))).toEqual([])

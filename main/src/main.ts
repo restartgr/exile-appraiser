@@ -17,11 +17,12 @@ import { format } from 'node:util'
 import type { ClientLogStatus, ConfigChangedEvent, GameId, GuideLogReplay, GuideLogRequest, HostConfigForMain, HostFetchInit, HotkeyRegistration, ItemTextEvent, PerfState, RegexPasteResult, RuneshapeUiState, SettingsTabId, TrackAreaOpts, WindowMode } from '@ipc/types'
 import { abortHostFetch, abortKeyOf, hostFetch, installCookiePatch } from './http'
 import { Shortcuts, normalizeHotkey } from './Shortcuts'
-import { Poe2GameConfig, poe2ConfigPaths } from './game-config'
 import { nextScanPaused, stashHotkeyAction } from './shortcut-actions'
 import { RegexPaster, regexToastMessage } from './regex-paste'
 import { scanConfigKey } from './scan-config'
 import { GameWindow } from './windowing/GameWindow'
+import { findGameExePaths } from './win-native'
+import { spawnGamepadProc } from './gamepad-proc'
 import { GameDetector, detectorCounters } from './windowing/GameDetector'
 import { OverlayWindow, type SendToRenderer } from './windowing/OverlayWindow'
 import { WidgetAreaTracker } from './windowing/WidgetAreaTracker'
@@ -34,9 +35,7 @@ import { repairShortcuts } from './shortcut-repair'
 import { trayStrings, type TrayLang } from './tray-strings'
 import { Broadcaster, previewHandlers, registerIpc, type HandlerCtx, type HandlerTable } from './host-handlers'
 import { startPreviewServer, type PreviewServer } from './preview-server'
-import { WinOcr } from './ocr/WinOcr'
-import { MacOcr } from './ocr/MacOcr'
-import { MAC_OCR_SCRIPT, WIN_OCR_SCRIPT } from './ocr/script'
+import { createOcr } from './ocr/create-ocr'
 import { macScreenPermissionLog } from './ocr/mac-permission'
 import { RevealScan } from './ocr/reveal-scan'
 import { runOcrSelftest, runRuneshapeSelftest } from './ocr/selftest'
@@ -62,9 +61,10 @@ import { DEFAULT_SCAN_INTERVAL_MS, RuneshapeScan } from './ocr/runeshape-scan'
 import { StashScan } from './ocr/stash-scan'
 import { DEFAULT_CLIENT_LOGS, GameLogWatcher, resolveClientLogPath } from './game-log'
 import { readGuideLog } from './guide-log'
-import { execFile } from 'node:child_process'
 import { isStashCaptureFile, saveStashDump, type StashDumpData } from './ocr/stash-dump'
 import { StashCursor } from './stash-cursor'
+import { RitualScan } from './ocr/ritual-scan'
+import { loadRitualMatcher } from './ritual-icon-data'
 import { loadStashDigitTemplates, loadStashLayouts } from './stash-layout-data'
 import { SharedCapture, SharedLocateOcr } from './ocr/panel-scan'
 import { ScanMaskStore, sanitizeMaskReport } from './ocr/scan-mask'
@@ -73,10 +73,11 @@ import { BG_DIR_NAME, SHEET_DIR_NAME, SOUND_DIR_NAME, bgContentType, bgCorsHeade
 import { createFontLister } from './system-fonts'
 import { AppLog, LogFileWriter, buildLogExport, captureConsole, consoleMethodForLevel, dateStamp, formatLogEntry, maskHomeDir, pickExportLogFiles, timeStamp, type LogEntry } from './app-log'
 import os from 'node:os'
+import { knownFolder, type KnownFolder } from './known-folder'
 import { PerfMonitor, RendererPerfAccumulator, bgActiveFromConfigText, formatPerfSummary, isPerfFile, perfFileName, perfSummarySections, scanSnapshotOf, stashSnapshotOf, type ScenarioInput } from './perf/perf-monitor'
 import {
-  TOAST_FADE_MS, TOAST_VISIBLE_MS, configRecoveredToastMessage, diskShortageToastMessage, hotkeyTakenToastMessage, isFirstRunAfterUpdate, parseLastRun, priceCheckHotkeyLabel, scanToastMessage, serializeLastRun,
-  shouldShowGameAttachToast, shouldShowStartupToast, startupInstallToastMessage, stashArmMissToastMessage, toastBounds, toastHtml, toastLang, toastMessage, toastWorkArea, type ScanToastKind, type ToastMessage
+  TOAST_FADE_MS, TOAST_VISIBLE_MS, configRecoveredToastMessage, diskShortageToastMessage, gameNoAccessToastMessage, hotkeyTakenToastMessage, isFirstRunAfterUpdate, needsOcr, ocrFailedToastMessage, ocrRegionPicked, parseLastRun, priceCheckHotkeyLabel, scanToastMessage, serializeLastRun,
+  shouldShowGameAttachToast, shouldShowStartupToast, startupInstallToastMessage, stashArmMissToastMessage, ritualRefreshToastMessage, toastBounds, toastHtml, toastLang, toastMessage, toastWorkArea, type ScanToastKind, type ToastMessage
 } from './startup-toast'
 
 // WP-S:`--ocr-selftest <png>`:無視窗跑 OCR(capture 以外的整條)後結束;不拿單一實例鎖、不建視窗/托盤/熱鍵。
@@ -254,6 +255,7 @@ function denyNewWindows (wc: WebContents, source: string) {
   })
 }
 
+const systemFolder = (name: KnownFolder) => knownFolder(name, n => app.getPath(n), os.homedir())
 const CONFIG_PATH = () => path.join(app.getPath('userData'), 'config.json')
 const DEFAULT_SIZE = { width: 480, height: 720 }
 
@@ -690,7 +692,8 @@ async function runToastSelftest (out: string): Promise<number> {
   const scanItems = (scanArg ?? '').split(',').map(x => x.trim().split(':'))
     .filter(([k]) => k === 'reveal' || k === 'rune' || k === 'stash')
     .map(([k, v]) => ({ kind: k as ScanToastKind, paused: v === 'paused' }))
-  const msg = scanArg != null ? scanToastMessage(toastLang(argValue('--toast-lang=')), scanItems) : toastMessage({
+  // `--toast-ocr-failed` → 內建辨識起不來的提示
+  const msg = process.argv.includes('--toast-ocr-failed') ? ocrFailedToastMessage(toastLang(argValue('--toast-lang='))) : scanArg != null ? scanToastMessage(toastLang(argValue('--toast-lang=')), scanItems) : toastMessage({
     lang: toastLang(argValue('--toast-lang=')),
     version: app.getVersion(),
     // 預設 = 設定預設值(按住 Ctrl + D)
@@ -886,14 +889,14 @@ if (!skipStartup) app.whenReady().then(() => {
     app.on('will-quit', () => { idle.dispose() })
   }
 
-  // WP-S:OCR 常駐 PowerShell 行程(第一次辨識才啟動,閒置 10 分鐘自動結束);褻瀆與符文塑形兩個掃描共用
+  // WP-S:OCR 子行程(第一次辨識才啟動,閒置 10 分鐘自動結束);褻瀆與符文塑形兩個掃描共用
   // 第 22 步:語言包跟著設定的客戶端語言(`ocr-lang.ts`;PoE2 英文 → en-US、其他 → zh-Hant-TW);host-config 到了才知道,之前掃描本來就不跑
-  const winOcr = process.platform === 'darwin' ? new MacOcr(MAC_OCR_SCRIPT, { idleMs: 10 * 60_000 }) : new WinOcr(WIN_OCR_SCRIPT, { idleMs: 10 * 60_000 })
+  const winOcr = createOcr({ idleMs: 10 * 60_000 })
   // macOS 擷取要螢幕錄製權限,啟動時記一行狀態
   macScreenPermissionLog()
   /** 兩個掃描的偵測器語言 = WinOcr 目前的語言包(換語言時兩者一起換) */
   const ocrTextLang = () => textLangFor(winOcr.lang)
-  /** 第 11 步:設定頁「徽章外觀」的系統字體清單(一次性 PowerShell,成功後快取) */
+  /** 第 11 步:設定頁「徽章外觀」的系統字體清單(成功後快取) */
   const fontLister = createFontLister()
   app.on('will-quit', () => { winOcr.close('app quit') })
   const gameBounds = () => {
@@ -1029,20 +1032,43 @@ if (!skipStartup) app.whenReady().then(() => {
       send('stash-scan-result', ev)
     }
   })
+  // PoE2 祭祀面板(恩賜之物)價格:圖示比對;OCR 只確認上方有「貢禮」
+  const ritualScan = new RitualScan({
+    config: () => ({
+      enabled: hostCfg != null && hostCfg.ritualPricesEnabled !== false,
+      game: hostCfg?.game ?? 'poe1',
+      region: hostCfg?.ritualRegion ?? null
+    }),
+    env: scanEnv,
+    hotkeyHold,
+    capture: scanCapture,
+    captureBlackMs: () => clientCapture.blackLatchRemainingMs(),
+    drawPending: () => scanMask.pending(Date.now()),
+    matcher: () => loadRitualMatcher(),
+    cursor: () => screen.dipToScreenPoint(screen.getCursorScreenPoint()),
+    log: (msg) => { console.log(msg) },
+    send: (ev) => {
+      scanMask.noteSent('ritual', ev.seq, Date.now())
+      send('ritual-scan-result', ev)
+    },
+    // 2026-12-29:按了重新辨識一定有回應(右下角提示)
+    onRefresh: r => { presentToast(ritualRefreshToastMessage(toastLang(hostCfg?.uiLanguage), r), gameToastArea()) }
+  })
   if (windowMode === 'overlay') {
     // 掃描同時開著時錯開起始,輪流使用 WinOcr(倉庫只在 PoE1、另兩個只在 PoE2,實際不會三個一起跑)
     revealScan.start(0)
     runeshapeScan.start(DEFAULT_SCAN_INTERVAL_MS / 2)
     stashScan.start(DEFAULT_SCAN_INTERVAL_MS / 4)
-    poeWindow?.on('active-change', () => { revealScan.poke(); runeshapeScan.poke(); stashScan.poke(); stashCursor.refresh() })
+    ritualScan.start(DEFAULT_SCAN_INTERVAL_MS * 3 / 4)
+    poeWindow?.on('active-change', () => { revealScan.poke(); runeshapeScan.poke(); stashScan.poke(); stashCursor.refresh(); ritualScan.poke() })
     // 第 30.2 步:被擋下時不再每秒重排(10 秒保底;停用 / 不是 PoE2 不排)→ 會改變 scanBlock 結果的視窗事件要叫醒。
     // wake() 只在目前被擋下時才立刻重看,正常掃描中不插 tick(拖動視窗時 moveresize 很密)
-    const wakeScans = () => { revealScan.wake(); runeshapeScan.wake(); stashScan.wake() }
+    const wakeScans = () => { revealScan.wake(); runeshapeScan.wake(); stashScan.wake(); ritualScan.wake() }
     poeWindow?.onAttach(wakeScans)
     poeWindow?.onDetach(wakeScans)
     poeWindow?.onMoveresize(wakeScans)
   }
-  app.on('will-quit', () => { revealScan.stop(); runeshapeScan.stop(); stashScan.stop(); stashCursor.stop() })
+  app.on('will-quit', () => { revealScan.stop(); runeshapeScan.stop(); stashScan.stop(); stashCursor.stop(); ritualScan.stop() })
 
   // 熱鍵被別的程式佔用 → 設定頁更新 + 右下角提示(同一組只提示一次;恢復後再被佔用會再提示)
   let takenToasted = ''
@@ -1058,7 +1084,6 @@ if (!skipStartup) app.whenReady().then(() => {
     overlay,
     poeWindow,
     areaTracker,
-    gameConfig: new Poe2GameConfig(poe2ConfigPaths(process.platform, name => app.getPath(name))),
     // 第五輪 30.4:熱鍵查價讀剪貼簿前,被閒置隱藏的 overlay 先顯示(renderer 隱藏期間收不到視窗位置更新)
     beforeItemCopy: () => { overlayIdle?.wake('熱鍵查價') },
     onRegistration: (r) => { noteHotkeyRegistration(r) },
@@ -1088,6 +1113,8 @@ if (!skipStartup) app.whenReady().then(() => {
     // 2026-10-14:PoE1 倉庫 OCR 區域的框選熱鍵帶 { target: 'stash' }
     onOcrRegionPick: (target) => { if (target === 'runeshape' || target === 'stash') send('ocr-region-pick', { target }); else send('ocr-region-pick') },
     // WP-R2:符文塑形自動查價暫停 / 繼續
+    // 2026-12-28:祭祀面板重新辨識
+    onRitualRefresh: () => { ritualScan.refresh() },
     onRuneshapeToggle: () => { notifyScan([{ kind: 'rune', paused: runeshapeScan.toggleUserPause() }]) },
     // 2026-10-14:PoE1 倉庫價格暫停 / 繼續(暫停 = 收掉疊層)
     // 功能關著時按熱鍵 = 啟動:清掉使用者暫停、請 renderer 把 stashPricesEnabled 設成 true(host-config 會送回來啟動掃描)
@@ -1130,13 +1157,13 @@ if (!skipStartup) app.whenReady().then(() => {
   // uiohook 掛鉤不在啟動時開:只在 WidgetAreaTracker 追蹤查價面板期間開(uiohook-gate.ts;送鍵不需要掛鉤)。
   // 例外(第 15 步):倉庫頁籤捲動開著時,遊戲在前景期間也持有一份(要收 wheel 事件);關著時維持上述行為。
   // 開關在第一次 host-config 才設(之前 enabled = false,不持有)。
-  // 第五輪 30.1(使用者裁定):再縮小為「遊戲前景 + 按住 Ctrl」才持有;Ctrl 由常駐 PowerShell 輪詢 GetAsyncKeyState 偵測(ctrl-watch.ts,
-  // 只在遊戲前景 + 功能開著時輪詢,不裝掛鉤);輪詢器用不了(沒有 PowerShell 等)→ 退回前景期間一直持有
+  // 第五輪 30.1(使用者裁定):再縮小為「遊戲前景 + 按住 Ctrl」才持有;Ctrl 由 GetAsyncKeyState 輪詢偵測(ctrl-watch.ts,
+  // 只在遊戲前景 + 功能開著時輪詢,不裝掛鉤);輪詢器用不了→ 退回前景期間一直持有
   const ctrlWatch = windowMode === 'overlay' && poeWindow ? new CtrlWatcher() : undefined
   ctrlWatch?.onState((s) => { hotkeyPriority.setCtrl(s) })
   app.on('will-quit', () => { ctrlWatch?.dispose() })
   // 2026-12-21 手把熱鍵(gamepad.ts):只在 overlay 模式;有設定手把按鍵且遊戲在前景、或設定頁在錄製時才輪詢 XInput
-  const gamepadWatcher = windowMode === 'overlay' && poeWindow ? new GamepadWatcher() : undefined
+  const gamepadWatcher = windowMode === 'overlay' && poeWindow ? new GamepadWatcher({ spawn: spawnGamepadProc }) : undefined
   const gamepad = gamepadWatcher
     ? new GamepadHotkeys({
       watcher: gamepadWatcher,
@@ -1262,7 +1289,7 @@ if (!skipStartup) app.whenReady().then(() => {
         isPackaged: app.isPackaged,
         env: process.env,
         execPath: process.execPath,
-        desktopDir: app.getPath('desktop'),
+        desktopDir: systemFolder('desktop'),
         appDataDir: app.getPath('appData'),
         exists: p => fsSync.existsSync(p),
         list: dir => fsSync.readdirSync(dir),
@@ -1529,6 +1556,38 @@ if (!skipStartup) app.whenReady().then(() => {
   /** 第 16 步:辨識暫停 / 繼續的通知(語言跟 `uiLanguage`;熱鍵只在收到 host-config 後才註冊,hostCfg 一定有值) */
   function notifyScan (items: Array<{ kind: ScanToastKind, paused: boolean }>): void {
     presentToast(scanToastMessage(toastLang(hostCfg?.uiLanguage), items), gameToastArea())
+    // 倉庫價格不用 OCR
+    if (items.some(it => !it.paused && it.kind !== 'stash')) void notifyOcrFailed()
+  }
+
+  /**
+   * 必要檢查(每次啟動一次):會用到辨識而內建模型起不來 → 提示。等啟動提示收掉才查;遊戲在前景時先不跳,切出遊戲才顯示。
+   * 啟動提示關著的人只看設定頁與操作後的提示。
+   */
+  let ocrStartupChecked = false
+  let ocrFailedPending = false
+  function checkOcrAtStartup (cfg: HostConfigForMain): void {
+    if (ocrStartupChecked || process.platform !== 'win32' || PREVIEW_ON_START || cfg.startupToast === false || !needsOcr(cfg, windowMode)) return
+    ocrStartupChecked = true
+    setTimeout(() => {
+      void winOcr.available().then((r) => {
+        if (r.ok) return
+        if (poeWindow?.isActive) ocrFailedPending = true
+        else void notifyOcrFailed()
+      })
+    }, TOAST_VISIBLE_MS + TOAST_FADE_MS + 1500)
+  }
+  poeWindow?.on('active-change', () => {
+    if (!ocrFailedPending || poeWindow?.isActive) return
+    ocrFailedPending = false
+    void notifyOcrFailed()
+  })
+
+  /** 辨識起不來 → 提示(啟動檢查、使用者按繼續 / 框區域後);每次掃描失敗不提示 */
+  async function notifyOcrFailed (): Promise<void> {
+    const r = await winOcr.available({ fresh: true })
+    if (r.ok) return
+    presentToast(ocrFailedToastMessage(toastLang(hostCfg?.uiLanguage)), gameToastArea())
   }
 
   // 第 16 步:遊戲視窗從「不在」變成「附著到」→ 再顯示一次「已在背景執行」(startup-toast.ts `shouldShowGameAttachToast`)
@@ -1536,15 +1595,21 @@ if (!skipStartup) app.whenReady().then(() => {
   let attachCount = 0
   let trackingSince: number | null = null
   if (poeWindow) {
-    poeWindow.onAttach(() => {
+    poeWindow.onAttach((hasAccess) => {
       regexShareGate.settle('遊戲 attach')
       // code review 第 B 批:重新 attach → overlay screenshot 的鎖存作廢,下一次擷取重新試原生路徑
       clientCapture.reset()
       stashScan.poke() // 全黑鎖存解除 → 倉庫掃描(capture-black)立刻重看
+      ritualScan.poke()
       detector.nudge() // 第 30.3 步:綁定的遊戲出現了 → 退避中立刻重查(回到每 2 秒)
       const wasAttached = gameAttached
       gameAttached = true
       attachCount++
+      if (hasAccess === false) {
+        // 熱鍵一定沒用:不顯示「已在背景執行,按 … 查價」;這是錯誤,不看 startupToast 開關
+        presentToast(gameNoAccessToastMessage(toastLang(hostCfg?.uiLanguage)), gameToastArea())
+        return
+      }
       const cfg = hostCfg
       if (!cfg) return
       const show = shouldShowGameAttachToast({
@@ -1608,25 +1673,18 @@ if (!skipStartup) app.whenReady().then(() => {
     log: (m) => { console.log(m) }
   })
   let clientLogStatus: ClientLogStatus = { path: null, reason: 'off' }
-  /**
-   * 執行中遊戲程式的路徑(一次性 PowerShell,只讀);遊戲附著時重找。
-   * 先找視窗標題 = overlay 綁定標題的程式(不管裝在哪個資料夾;標題經環境變數傳,不拼進指令),
-   * 找不到才退回依程式名 + 資料夾名分代(審查 2026-11-10)
-   */
+  /** 執行中遊戲程式的路徑;遊戲附著時重找。先找視窗標題 = overlay 綁定標題的程式,找不到才依程式名 + 資料夾名分代 */
   let gameExes: string[] | null = null
-  const runPs = (command: string, env: Record<string, string> = {}): Promise<string[]> => new Promise((resolve) => {
-    // 輸出改 UTF-8(同 GameDetector):遊戲裝在中文路徑時,PowerShell 5.1 預設以系統字碼頁輸出,Node 讀回會是亂碼(審查 2026-11-10 第 4 輪)
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', '[Console]::OutputEncoding = [Text.Encoding]::UTF8; ' + command],
-      { timeout: 5000, windowsHide: true, env: { ...process.env, ...env } }, (err, stdout) => {
-        resolve(err ? [] : String(stdout).split(/\r?\n/).map(s => s.trim()).filter(Boolean))
-      })
-  })
-  const findGameExes = async (cfg: HostConfigForMain): Promise<string[]> => {
-    const byTitle = await runPs("Get-Process | Where-Object { $_.MainWindowTitle -eq $env:PPZ_GAME_TITLE } | ForEach-Object { $_.Path }",
-      { PPZ_GAME_TITLE: windowTitleFor(cfg, cfg.game) })
-    if (byTitle.length) return byTitle
-    const all = await runPs("Get-Process -Name 'PathOfExile*' -ErrorAction SilentlyContinue | ForEach-Object { $_.Path }")
-    return all.filter(p => /Path of Exile 2/i.test(p) === (cfg.game === 'poe2'))
+  const findGameExes = (cfg: HostConfigForMain): string[] => {
+    if (process.platform !== 'win32') return []
+    try {
+      const title = windowTitleFor(cfg, cfg.game)
+      const found = findGameExePaths(title, n => /^PathOfExile/i.test(n))
+      return found.byTitle ? found.paths : found.paths.filter(p => /Path of Exile 2/i.test(p) === (cfg.game === 'poe2'))
+    } catch (e) {
+      console.warn('[main] 找不到遊戲程式路徑', (e as Error).message)
+      return []
+    }
   }
   let gameLogQueue: Promise<void> = Promise.resolve()
   const syncGameLog = (refreshExes = false): void => {
@@ -1669,6 +1727,7 @@ if (!skipStartup) app.whenReady().then(() => {
   const onHostConfig = (ctx: HandlerCtx, cfg: HostConfigForMain): HotkeyRegistration => {
     const result = shortcuts.updateActions(cfg)
     gamepad?.setBindings(cfg.gamepad)
+    const regionPicked = cfg.game === 'poe2' && ocrRegionPicked(hostCfg, cfg)
     hostCfg = cfg
     syncGameLog()
     // 第 15 步:倉庫頁籤捲動(舊 renderer / 缺欄位 → 開;只在 overlay 模式有物件)
@@ -1679,6 +1738,7 @@ if (!skipStartup) app.whenReady().then(() => {
       revealScan.ocrLangChanged()
       runeshapeScan.ocrLangChanged()
     }
+    if (regionPicked) void notifyOcrFailed()
     // 開關 / 區域 / 間隔改了 → 立刻重新判斷(停用時即時清徽章;區域改了差分基準的鍵就不同,自然重看)
     // 只在影響掃描的欄位(開關 / 遊戲 / 區域 / 間隔)變了或第一次才 poke;設定頁每打一個字都會來,poke 會清計時器立刻 tick
     const scanKey = scanConfigKey(cfg)
@@ -1687,6 +1747,7 @@ if (!skipStartup) app.whenReady().then(() => {
       revealScan.poke()
       runeshapeScan.poke()
       stashScan.poke()
+      ritualScan.poke()
     }
     if (cfg.uiLanguage === 'en' || cfg.uiLanguage === 'cmn-Hant' || cfg.uiLanguage === 'cmn-Hans') rebuildTrayMenu(cfg.uiLanguage)
     // 先套用 autoUpdate 再做第一次檢查(舊 renderer / 缺欄位 → 預設開)
@@ -1756,6 +1817,7 @@ if (!skipStartup) app.whenReady().then(() => {
       }
     }
     applyDetector(cfg)
+    checkOcrAtStartup(cfg)
     return result
   }
 
@@ -1908,7 +1970,7 @@ if (!skipStartup) app.whenReady().then(() => {
   const filterSync = new FilterSyncService({
     baseUrl: filterSyncBaseFrom(process.argv, app.isPackaged),
     dataDir: path.join(app.getPath('userData'), 'filter-sync'),
-    documentsDir: app.getPath('documents'),
+    documentsDir: () => systemFolder('documents'),
     fetch: filterSyncFetch,
     crypt: {
       available: () => safeStorage.isEncryptionAvailable(),
@@ -1939,9 +2001,9 @@ if (!skipStartup) app.whenReady().then(() => {
       kind: 'invoke',
       preview: false,
       fn: async (_c: HandlerCtx, reset: unknown) => {
-        if (reset === true) return await filterSync.setFolder(null)
+        if (reset === true) return await filterSync.changeFolder(null)
         const dir = await pickFilterFolder()
-        return dir == null ? { ok: true, view: await filterSync.view() } : await filterSync.setFolder(dir)
+        return dir == null ? { ok: true, view: await filterSync.view() } : await filterSync.changeFolder(dir)
       }
     },
     'app-version': { kind: 'sync', fn: () => app.getVersion() },
@@ -2219,7 +2281,7 @@ if (!skipStartup) app.whenReady().then(() => {
         const now = Date.now()
         const opts = {
           title: 'Export log',
-          defaultPath: path.join(app.getPath('desktop'), `exile-appraiser-log-${dateStamp(now)}-${timeStamp(now).slice(0, 8).replace(/:/g, '')}.txt`),
+          defaultPath: path.join(systemFolder('desktop'), `exile-appraiser-log-${dateStamp(now)}-${timeStamp(now).slice(0, 8).replace(/:/g, '')}.txt`),
           filters: [{ name: 'Text', extensions: ['txt'] }]
         }
         const res = win && !win.isDestroyed() ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
@@ -2264,7 +2326,7 @@ if (!skipStartup) app.whenReady().then(() => {
           isPackaged: app.isPackaged,
           env: process.env,
           execPath: process.execPath,
-          desktopDir: app.getPath('desktop'),
+          desktopDir: systemFolder('desktop'),
           exists: p => fsSync.existsSync(p),
           write: (p, op, o) => shell.writeShortcutLink(p, op, o)
         })
@@ -2276,8 +2338,8 @@ if (!skipStartup) app.whenReady().then(() => {
     'preview-url': { kind: 'invoke', fn: () => preview && !preview.closed ? preview.url : null },
     // 第 11 步:系統已安裝字體(設定 › 徽章外觀的字體下拉);唯讀,預覽端可用;失敗回 []
     'list-fonts': { kind: 'invoke', fn: async () => await fontLister.list() },
-    // WP-S:設定頁顯示 OCR 語言包狀態;預覽端不開放(shim 回 undefined)
-    'ocr-available': { kind: 'invoke', preview: false, fn: () => winOcr.available() },
+    // WP-S:設定頁顯示 OCR 狀態;預覽端不開放(shim 回 undefined)
+    'ocr-available': { kind: 'invoke', preview: false, fn: () => winOcr.available({ fresh: true }) },
     // WP-S2:框選層開啟時讓 overlay 取得焦點(可點擊);預覽端不開放
     'overlay-activate': { kind: 'invoke', preview: false, fn: () => { overlay?.assertOverlayActive() } },
     // 一鍵從 PobTools 送正則分享碼:Electron renderer 掛好 `regex-share` 監聽後拿走啟動時留著的那一筆(之後的直接送事件);
@@ -2321,7 +2383,7 @@ if (!skipStartup) app.whenReady().then(() => {
       }
     },
     // renderer 回報查價面板 / 設定 / 框選層開著(符文塑形任一 → 暫停;褻瀆只看設定 / 框選層);send 一律不開放給預覽
-    'runeshape-ui-state': { kind: 'send', fn: (_ctx, s: RuneshapeUiState) => { lastUiState = s; runeshapeScan.setUiState(s); revealScan.setUiState(s); stashScan.setUiState(s) } },
+    'runeshape-ui-state': { kind: 'send', fn: (_ctx, s: RuneshapeUiState) => { lastUiState = s; runeshapeScan.setUiState(s); revealScan.setUiState(s); stashScan.setUiState(s); ritualScan.setUiState(s) } },
     // 第五輪 30.4:renderer 回報 overlay 上有沒有東西要畫(閒置隱藏 overlay 視窗);預覽分頁畫的不在遊戲上 → 不開放
     'overlay-content': {
       kind: 'send',
@@ -2347,7 +2409,7 @@ if (!skipStartup) app.whenReady().then(() => {
         if (rep.source === 'stash') stashScan.maskReported(rep)
         // code review 第 B 批:renderer 沒畫出最近的 rows(資料當時沒載好 / 世代改了)→ 該掃描下一 tick 重新 OCR 並照送
         // (倉庫層的資料不影響 main 送的內容 → 不處理 resend)
-        if (rep.resend && rep.source !== 'stash') (rep.source === 'reveal' ? revealScan : runeshapeScan).resendRows()
+        if (rep.resend && (rep.source === 'reveal' || rep.source === 'rune')) (rep.source === 'reveal' ? revealScan : runeshapeScan).resendRows()
       }
     },
     // 設定頁顯示褻瀆自動辨識統計;預覽端不開放
@@ -2408,4 +2470,15 @@ if (!skipStartup) app.whenReady().then(() => {
 
   // 備援視窗模式的開發版直接顯示視窗方便看;正式版等熱鍵或托盤。overlay 由 OverlayController 控制顯示。
   if (DEV_URL && windowMode === 'window') win.show()
+}).catch(async (e: unknown) => {
+  // 啟動流程中途出錯 = 後面的熱鍵 / IPC / 設定都沒接上,留著只會是一個按什麼都沒反應的系統匣圖示 → 說明後結束
+  console.error('[main] 啟動失敗', e)
+  await dialog.showMessageBox({
+    type: 'error',
+    title: 'ExileAppraiser',
+    message: 'ExileAppraiser 啟動失敗\nExileAppraiser failed to start',
+    detail: `${e instanceof Error ? e.message : String(e)}\n\n回報時請附上記錄檔 / Please attach the log when reporting:\n${LOG_DIR()}`
+  })
+  quitting = true
+  app.quit()
 })

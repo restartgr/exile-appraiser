@@ -9,7 +9,7 @@
 | 設定 | `renderer/src/web/Config.ts` | `commands: {text, hotkey, send}[]`(預設 APT 六條:`/hideout`=F5、`/exit`=F9、`@last ty`、`/invite @last`、`/tradewith @last`、`/hideout @last`,全部直接送出;APT 的 `hotkey: null` 讀檔時轉 `''`)、`stashSearch: {text, hotkey}[]`(預設空,text ≤ 250 字);各最多 50 條;兩者都送進 host-config |
 | 分頁 | `renderer/src/web/settings/tabs/Chat.vue`(聊天指令)+ `tabs/Stash.vue`(倉庫搜尋 / 倉庫頁籤捲動) | 2026-11-18 設定重整前是同一頁「倉庫與聊天」(`StashChat.vue`)。聊天指令熱鍵只在聊天指令頁編輯(2026-10-14 起總表不列);倉庫搜尋熱鍵在倉庫頁編輯、總表唯讀 + 跳轉:每列文字 / 直接送出 / 熱鍵 / 刪除、新增、還原預設;「倉庫搜尋」一區。每列顯示熱鍵問題(`hotkey-conflicts.ts`:遊戲保留鍵、與其他熱鍵重複〔先到先得,順序同 main〕、main 回報被其他程式佔用)。window 模式顯示「只在疊加模式註冊」 |
 | Poe Regex | `renderer/src/web/regex/RegexPanel.vue` | 「加到倉庫搜尋」:把目前字串加進 `stashSearch`(熱鍵空白,到聊天指令分頁設;同字串不重複、> 250 字不能加) |
-| 註冊 | `main/src/shortcut-actions.ts` | 動作 `paste-in-chat` / `stash-search`:**只在 overlay 模式**(熱鍵只在遊戲前景時註冊;window 模式熱鍵一律註冊,會把字打進別的程式),文字空白 / 熱鍵空白不註冊;遊戲保留鍵(`ipc/reserved-hotkeys.ts`:APT 的 Ctrl+C/V/A/F、Ctrl+Enter、Home、Delete、Enter、↑ → ← + PoE2 進階複製 `Ctrl + Alt + C`)對所有動作一律不註冊 |
+| 註冊 | `main/src/shortcut-actions.ts` | 動作 `paste-in-chat` / `stash-search`:**只在 overlay 模式**(熱鍵只在遊戲前景時註冊;window 模式熱鍵一律註冊,會把字打進別的程式),文字空白 / 熱鍵空白不註冊;遊戲保留鍵(`ipc/reserved-hotkeys.ts`:APT 的 Ctrl+C/V/A/F、Ctrl+Enter、Home、Delete、Enter、↑ → ← + `Ctrl + Alt + C`:按住鍵選 Alt 時實際送出的複製鍵)對所有動作一律不註冊 |
 | 觸發 | `main/src/Shortcuts.ts` | 照 APT 先放開熱鍵本身的按鍵(`keyToggle up`),再呼叫 `typeInChat` / `stashSearch`;log 只記指令類型不記內容(可能含玩家名) |
 | 按鍵序列 | `main/src/text-box.ts` | 純函式 `chatKeySequence` / `stashSearchSequence` + 注入式 `typeInChat` / `stashSearch`(`tap`、`clipboard` 由呼叫端給)。全部包在 `HostClipboard.restoreShortly`(120 ms 內不重入,防遊戲「Too many actions」;`restoreClipboard` 開著時之後還原剪貼簿) |
 
@@ -49,9 +49,9 @@ macOS 的 Ctrl 改 Meta(倉庫搜尋的 Ctrl+F 維持 Ctrl)。
 開關在第一次 host-config 才設(之前不持有);啟動時遊戲已在前景 → 收到設定立刻持有。
 
 **第五輪 30.1(2026-10-04 使用者裁定)**:再縮小為「功能開著 + 遊戲前景 + **按住 Ctrl**」才持有掛鉤,放開 Ctrl / 失焦 / detach 就 release(gate 照樣延遲 5 秒 stop)。
-Ctrl 不靠掛鉤偵測:`main/src/ctrl-watch.ts` 常駐 PowerShell + 內嵌 C# 每 50 ms `GetAsyncKeyState(VK_CONTROL)`,只在狀態改變時回報(只在遊戲前景 + 功能開著時輪詢,
+Ctrl 不靠掛鉤偵測:`main/src/ctrl-watch.ts` 每 50 ms 直接呼叫 `GetAsyncKeyState(VK_CONTROL)`,只在狀態改變時回報(只在遊戲前景 + 功能開著時輪詢,
 不需要 10 分鐘後關行程);按下到持有掛鉤 < 100 ms,libuiohook 開始時以 `GetAsyncKeyState` 初始化修飾鍵,所以先按 Ctrl 再開的掛鉤 wheel 事件 `ctrlKey` 仍正確。
-輪詢器用不了(沒有 powershell.exe(Wine)、Add-Type 被擋、連續 3 次啟動失敗)→ log 一行、退回上一段的行為。取捨與其他選項見 `docs/perf/changes-round5.md` 30.1。
+輪詢器用不了(DLL 載入不了)→ log 一行、退回上一段的行為。取捨與其他選項見 `docs/perf/changes-round5.md` 30.1。
 
 **掛鉤註冊失敗(2026-10-03 實機回歸)**:測試版放在很深的目錄時,每次 start 都丟 `UIOHOOK_ERROR_SET_WINDOWS_HOOK_EX`,倉庫頁籤捲動與查價面板游標離開自動關閉全部失效。根因不是延後 start,而是 `SetWindowsHookEx` 的 hMod 是 `uiohook-napi.node` 本身,其完整路徑 ≥ 252 字元時系統回 0x7E(ERROR_MOD_NOT_FOUND)(實測同一個 .node:≤ 251 字元成功、≥ 252 字元必失敗;啟動時 / 5 秒後 / stop 後再 start 結果都一樣)。修正:`main/src/uiohook-prebuild.ts` 在載入前發現路徑 > 240 字元就把 .node 複製到 `<userData>\native\uiohook-napi-<雜湊>\` 並設 `UIOHOOK_NAPI_PREBUILD`(node-gyp-build 讀這個環境變數)。gate 每次失敗只記一行錯誤碼,連續 3 次後本次執行停止重試。實機檢查:`node scripts/uiohook-hookcheck.mjs [--exe <ExileAppraiser.exe>]`(只註冊 / 解除掛鉤,不送輸入)。
 

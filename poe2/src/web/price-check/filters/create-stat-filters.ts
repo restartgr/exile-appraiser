@@ -25,7 +25,7 @@ import { applyRules as applyMissingFracturedRules } from "./pseudo/missing-fract
 import { filterItemProp, filterBasePercentile } from "./pseudo/item-property";
 import { decodeOils, applyAnointmentRules } from "./pseudo/anointments";
 import { StatBetter, CLIENT_STRINGS, CATALYST_TYPES } from "@/assets/data";
-import { explicitModifierCount, maxUsefulItemLevel } from "./common";
+import { explicitModifierCount } from "./common";
 import { getMaxSockets } from "@/parser/Parser";
 
 export interface FiltersCreationContext {
@@ -318,7 +318,7 @@ export function initUiModFilters(
   finalFilterTweaks(ctx);
 
   if (opts.defaultAllSelected) {
-    enableAllFilters(ctx.filters);
+    enableAllFilters(ctx.filters.filter((f) => !isUniqueWeaponProp(f, item)));
   }
 
   return ctx.filters;
@@ -526,14 +526,20 @@ export function calculatedStatToFilter(
   }
 
   if (roll && (!filter.option || roll.option !== roll.value)) {
+    // exile-appraiser: 聖物上敵人的傷害 / 速度越低越好(見 RELIC_LOWER_IS_BETTER)
+    const better =
+      item.category === ItemCategory.Relic &&
+      RELIC_LOWER_IS_BETTER.has(stat.ref)
+        ? StatBetter.NegativeRoll
+        : calc.stat.better;
     // Determine goodness first
     let goodness: number | undefined;
-    if (calc.stat.better !== StatBetter.NotComparable) {
+    if (better !== StatBetter.NotComparable) {
       if (roll.min === roll.max) {
         goodness = 1;
       } else {
         goodness = (roll.value - roll.min) / (roll.max - roll.min);
-        if (calc.stat.better === StatBetter.NegativeRoll) {
+        if (better === StatBetter.NegativeRoll) {
           goodness = 1 - goodness;
         }
       }
@@ -557,9 +563,9 @@ export function calculatedStatToFilter(
       )
     ) {
       const perfectRoll =
-        (calc.stat.better === StatBetter.PositiveRoll &&
+        (better === StatBetter.PositiveRoll &&
           roll.value >= roll.max) ||
-        (calc.stat.better === StatBetter.NegativeRoll &&
+        (better === StatBetter.NegativeRoll &&
           roll.value <= roll.min);
       if (perfectRoll) {
         percent = 0;
@@ -579,7 +585,7 @@ export function calculatedStatToFilter(
     };
 
     const filterDefault =
-      calc.stat.better === StatBetter.NotComparable
+      better === StatBetter.NotComparable
         ? { min: roll.value, max: roll.value }
         : item.rarity === ItemRarity.Unique
           ? {
@@ -614,7 +620,7 @@ export function calculatedStatToFilter(
       bounds:
         item.rarity === ItemRarity.Unique &&
         roll.min !== roll.max &&
-        calc.stat.better !== StatBetter.NotComparable
+        better !== StatBetter.NotComparable
           ? filterBounds
           : undefined,
       dp,
@@ -623,7 +629,14 @@ export function calculatedStatToFilter(
       goodness,
     };
 
-    let usedBetter = calc.stat.better;
+    // exile-appraiser: 單一來源、數值沒被「增加 X%」放大過才有「各 # 的數值」;句子的 # 數要對得上(別種寫法只有一個 #)
+    const own = sources.length === 1 ? sources[0].stat.roll : undefined;
+    const parts = own?.value === roll.value ? own.parts : undefined;
+    if (parts && filter.text.split("#").length - 1 === parts.length) {
+      filter.roll.parts = parts.map((v) => (translation.negate ? -v : v));
+    }
+
+    let usedBetter = better;
     if (
       stat.trade.ids.pseudo?.length === 1 &&
       stat.trade.ids.pseudo[0] === "item.reload_time"
@@ -642,6 +655,17 @@ export function calculatedStatToFilter(
 
   return filter;
 }
+
+// exile-appraiser: 絲克瑪試煉聖物上「減少敵人造成的傷害 / 速度」是好詞綴,交易站存負數 → 預設要送 max(原本送 min,列出減得比較少的)。
+// 不改資料的 better:怪物傷害、怪物速度兩條與換界石共用同一列,換界石的預設條件維持不變(GitHub issue #223)
+const RELIC_LOWER_IS_BETTER = new Set([
+  "#% increased Monster Damage",
+  "Bosses deal #% increased Damage",
+  "Rare Monsters deal #% increased Damage",
+  "Traps deal #% increased Damage",
+  "Zarokh, the Temporal deals #% more Damage",
+  "Monsters have #% increased Attack, Cast and Movement Speed",
+]);
 
 function hideNotVariableStat(filter: StatFilter, item: ParsedItem) {
   if (item.rarity !== ItemRarity.Unique) return;
@@ -702,6 +726,10 @@ function filterAdjustmentForNegate(roll: NonNullable<StatFilter["roll"]>) {
   roll.min = typeof swap.max === "number" ? -1 * swap.max : undefined;
   roll.max = typeof swap.min === "number" ? -1 * swap.min : undefined;
 }
+
+/** exile-appraiser: 2026-12-29 傳奇的武器數值列(DPS / 攻速 / 暴擊…)只有使用者自己勾,不參與自動勾選 */
+const isUniqueWeaponProp = (filter: StatFilter, item: ParsedItem) =>
+  item.rarity === ItemRarity.Unique && filter.tag === FilterTag.Property;
 
 export function finalFilterTweaks(ctx: FiltersCreationContext) {
   const { item } = ctx;
@@ -816,22 +844,7 @@ export function finalFilterTweaks(ctx: FiltersCreationContext) {
     }
   }
 
-  if (
-    item.rarity === ItemRarity.Magic &&
-    itemIsModifiable(item) &&
-    item.itemLevel &&
-    maxUsefulItemLevel(item.category) - 3 > item.itemLevel
-  ) {
-    ctx.filters.push({
-      tradeId: ["item.rarity_magic"],
-      text: "Rarity: Magic",
-      statRef: "Rarity: Magic",
-      disabled: true,
-      hidden: "filters.hide_low_ilvl",
-      tag: FilterTag.Pseudo,
-      sources: [],
-    });
-  }
+  // exile-appraiser: 2026-12-25 上游低等魔法物品的隱藏列「Rarity: Magic」已由稀有度選單取代(GitHub issue #210)
 
   if (
     item.rarity === ItemRarity.Unique ||
@@ -839,11 +852,16 @@ export function finalFilterTweaks(ctx: FiltersCreationContext) {
   ) {
     // exile-appraiser: 2026-10-16 新列出的原始詞綴列(revealed)不計入
     const countVisible = ctx.filters.reduce(
-      (cnt, filter) => (filter.hidden || filter.revealed ? cnt : cnt + 1),
+      (cnt, filter) =>
+        filter.hidden || filter.revealed || isUniqueWeaponProp(filter, item)
+          ? cnt
+          : cnt + 1,
       0,
     );
     if (countVisible <= 3) {
-      enableAllFilters(ctx.filters);
+      enableAllFilters(
+        ctx.filters.filter((f) => !isUniqueWeaponProp(f, item)),
+      );
     }
   }
 }
