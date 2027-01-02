@@ -112,7 +112,7 @@ export interface HostConfigForMain {
   hotkeyRuneshapeToggle: string
   /** PoE1 倉庫價格疊層(碎片頁三子頁;預設開;只在 PoE1 + overlay 有作用)。舊 renderer 沒有這欄 = 開 */
   stashPricesEnabled?: boolean
-  /** PoE2 祭祀面板價格(預設開) */
+  /** PoE2 祭祀面板價格(預設關) */
   ritualPricesEnabled?: boolean
   /** 祭祀面板區域(client 比例);null / 省略 = 自動找 */
   ritualRegion?: OcrRegion | null
@@ -376,7 +376,7 @@ export interface RitualScanEvent {
   reason: 'show' | 'hide'
   client: { w: number, h: number }
   /** 每件獎勵的位置(client 實體像素)與可能的物品(英文 refName;灰色圖示分不出顏色時有好幾個) */
-  rewards: Array<{ x: number, y: number, w: number, h: number, items: string[], unique: boolean }>
+  rewards: Array<{ x: number, y: number, w: number, h: number, items: string[], unique: boolean, /** 已延後 → 清單不列 */ deferred?: boolean }>
   /** 整片獎勵格(client 實體像素;清單放在它旁邊) */
   panel?: { x: number, y: number, w: number, h: number }
   /** 游標停在第幾件(遊戲說明框開著 → 只留那一件);沒有 = null */
@@ -500,6 +500,8 @@ export interface OcrRegion {
   y: number
   w: number
   h: number
+  /** 框選當時的長寬比(寬 / 高);換長寬比時據此換算(core `fitRegion`)。舊設定沒有 */
+  a?: number
 }
 
 /** 框選熱鍵要框哪一種區域(事件 `ocr-region-pick` 的內容;省略 = 揭露面板) */
@@ -519,8 +521,8 @@ export interface OcrRevealLine {
 /** `ocrRevealAvailable()` 的結果(設定頁顯示)。 */
 export type OcrAvailability =
   | { ok: true, lang: string, langs: string[] }
-  /** `reason: 'model-load'` = 內建辨識起不來(檔案被防毒刪除 / 封鎖等) */
-  | { ok: false, error: string, lang?: string, message?: string, reason?: 'model-load' }
+  /** `reason`:`model-load` = 內建辨識起不來(檔案被防毒刪除 / 封鎖等);`compat-*` = 舊 CPU 用的引擎下載中 / 下載失敗 */
+  | { ok: false, error: string, lang?: string, message?: string, reason?: 'model-load' | 'compat-download' | 'compat-failed' }
 
 /** `host-config` 的回傳 = main `Shortcuts.updateActions` 的熱鍵註冊結果(設定頁「熱鍵與視窗」顯示)。 */
 export interface HotkeyRegistration {

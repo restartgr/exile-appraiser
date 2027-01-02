@@ -23,6 +23,7 @@ const W = 2560; const H = 1440
 let matcher: RitualMatcher
 let panel: Buffer
 let blank: Buffer
+let padPanel: Buffer
 
 beforeAll(async () => {
   matcher = new RitualMatcher(parseRitualIcons(JSON.parse(read('data/poe2/ritual/icons.json'))))
@@ -35,6 +36,7 @@ beforeAll(async () => {
   const png = await base.png().toBuffer()
   blank = await bgra(png)
   panel = await bgra(await sharp(png).composite([{ input: path.join(ROOT, 'core/test/ritual/fixtures/favours-1440p-01.webp'), left: 700, top: 216 }]).png().toBuffer())
+  padPanel = await bgra(await sharp(png).composite([{ input: path.join(ROOT, 'core/test/ritual/fixtures/favours-gamepad-01.webp'), left: 241, top: 216 }]).png().toBuffer())
 })
 
 function fakeClock () {
@@ -89,7 +91,7 @@ function harness () {
         s.reads++
         if (s.header == null) throw new Error('model-load')
         // 只看獎勵格上方那一條
-        expect(r.y + r.height).toBeLessThanOrEqual(356)
+        expect(r.y + r.height).toBeLessThanOrEqual(s.screen === padPanel ? 412 : 356)
         expect(scale).toBe(1)
         return { lines: [{ text: s.header, x: 0, y: 0, w: 1, h: 1 }], ms: 1 }
       },
@@ -123,6 +125,20 @@ const last = (e: RitualScanEvent[]) => e[e.length - 1]
 const names = (e: RitualScanEvent) => e.rewards.map(r => r.items.join('/'))
 
 describe('RitualScan', () => {
+  it('擷取一直失敗:照常再試,同一種錯誤只記一次;恢復後再失敗才再記', async () => {
+    const h = harness()
+    const errors = () => h.logs.filter(l => l.includes('掃描失敗')).length
+    h.s.fail = true
+    h.scan.start()
+    await h.clk.advance(20_000)
+    expect(h.s.captures).toBeGreaterThan(5)
+    expect(errors()).toBe(1)
+    h.s.fail = false; await h.clk.advance(4000)
+    h.s.fail = true; await h.clk.advance(4000)
+    expect(errors()).toBe(2)
+    h.scan.stop()
+  })
+
   it('沒開面板:每 2 秒看一次、不送事件;打開 → 9 件;關掉 → 收起', async () => {
     const h = harness()
     h.scan.start()
@@ -140,6 +156,23 @@ describe('RitualScan', () => {
     await h.clk.advance(RITUAL_SHOWN_MS * 2)
     expect(last(h.events).reason).toBe('hide')
     expect(h.scan.showing).toBe(false)
+  })
+
+  it('切到手把介面(面板移到別的位置)→ 換成新位置與內容;切回來也一樣', async () => {
+    const h = harness()
+    h.s.screen = panel
+    h.scan.start()
+    await h.clk.advance(10)
+    h.s.screen = padPanel
+    await h.clk.advance(3000)
+    expect(Math.abs(last(h.events).panel!.y - 411)).toBeLessThan(3)
+    expect(names(last(h.events))).toEqual(['Gloamgown', 'Shankgonne', 'Soul Mantle', 'Venopuncture', "Daresso's Defiance", 'Birth of Fury'])
+    h.s.screen = panel
+    await h.clk.advance(3000)
+    expect(Math.abs(last(h.events).panel!.y - 355)).toBeLessThan(3)
+    expect(last(h.events).rewards).toHaveLength(9)
+    // 不會拿舊位置去讀新畫面
+    expect(h.events.filter(e => e.reason === 'show' && !e.peek).map(e => e.rewards.length)).toEqual([9, 6, 9])
   })
 
   it('格子一樣但上方沒有「貢禮」(自己的商店,GitHub issue #234)→ 不顯示;畫面不變不重複讀;真的打開祭祀才顯示', async () => {

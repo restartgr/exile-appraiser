@@ -141,7 +141,10 @@ describe('框選區域', () => {
     expect(_roundTripForTest(JSON.stringify({ ritualRegion: { x: 2 } })).config.ritualRegion).toBeNull()
     expect(HOST_CONFIG_IMMEDIATE_KEYS).toContain('ritualRegion')
     expect(REGION_PICKER_SPECS.ritual).toMatchObject({ field: 'ritualRegion', afterConfirm: 'focus-game', showLastDetected: false })
-    expect(readFileSync(path.join(ROOT, 'main/src/main.ts'), 'utf8')).toContain('region: hostCfg?.ritualRegion ?? null')
+    expect(readFileSync(path.join(ROOT, 'main/src/main.ts'), 'utf8')).toContain("region: fitRegion(hostCfg?.ritualRegion, gameBounds(), 'center')")
+    // 框選當時的長寬比一起存(換長寬比時換算用);壞值丟掉、區域照用
+    expect(_roundTripForTest(JSON.stringify({ ritualRegion: { ...r, a: 2.3889 } })).config.ritualRegion).toEqual({ ...r, a: 2.3889 })
+    expect(_roundTripForTest(JSON.stringify({ ritualRegion: { ...r, a: 'x' } })).config.ritualRegion).toEqual(r)
   })
 })
 
@@ -165,8 +168,24 @@ describe('最低顯示價值(2026-12-29 使用者要求)', () => {
     expect([20, 100, 101].map(value => ritualHidden([reward(['Omen A'])], p, { value, unit: 'ex' }).size)).toEqual([0, 0, 1])
   })
   it('清單過濾後照樣排序', () => {
-    const h = ritualHidden(rewards, prices(), { value: 20, unit: 'ex' })
-    expect(listOf({ rewards, hidden: h, hover: 1 }).map(r => [r.key, r.hovered])).toEqual([[2, false], [3, false], [1, true]])
+    expect(listOf({ rewards, min: { value: 20, unit: 'ex' }, hover: 1 }).map(r => [r.key, r.hovered])).toEqual([[2, false], [3, false], [1, true]])
+  })
+  it('同一件分不出的幾種各自看門檻:沒到的不列、算進「還有幾種」(2026-12-31 使用者回報:設 50 仍列出 5.3)', () => {
+    const r = [reward(['Omen A', 'Omen B', 'Nope'])]
+    const rows = listOf({ rewards: r, min: { value: 50, unit: 'ex' } })
+    expect(rows.map(x => [x.lines.map(l => l.name), x.of, x.more])).toEqual([[['Omen B'], 3, 2]])
+    expect(listOf({ rewards: r, min: { value: 50, unit: 'ex' }, rows: 1 })[0].lines[0].prices[0].value).not.toContain('–')
+    expect(listOf({ rewards: r }).map(x => [x.lines.length, x.of, x.more])).toEqual([[3, 3, 0]])
+  })
+  it('其中一種的價格還在讀 → 仍列出,就不能同時算進「未達門檻」', () => {
+    const r = [reward(['Omen A', 'Nope'])]; const min = { value: 50, unit: 'ex' as const }; const p = { ...prices(), loading: true }
+    expect(listOf({ rewards: r, min, prices: p }).map(x => x.lines.map(l => l.name))).toEqual([['Nope']])
+    expect(ritualHidden(r, p, min).size).toBe(0)
+  })
+  it('已延後的不列,也不算進「未達門檻」', () => {
+    const r = [{ ...reward(['Omen B']), deferred: true }, { ...reward(['Omen A']), deferred: true }, reward(['Omen A'])]
+    expect(listOf({ rewards: r }).map(x => x.key)).toEqual([2])
+    expect([...ritualHidden(r, prices(), { value: 50, unit: 'ex' })]).toEqual([2])
   })
   it('設定:預設 0 崇高、往返、壞值回預設', () => {
     expect(_roundTripForTest(null).config.ritualMin).toEqual({ value: 0, unit: 'ex' })
@@ -176,7 +195,7 @@ describe('最低顯示價值(2026-12-29 使用者要求)', () => {
     for (const bad of [null, 3, { value: -1, unit: 'x' }, { value: 'a' }, { value: '' }]) expect(normRitualMin(bad)).toEqual({ value: 0, unit: 'ex' })
     for (const l of ['cmn-Hant', 'cmn-Hans', 'en']) {
       const p = JSON.parse(readFileSync(path.join(ROOT, `renderer/src/i18n/${l}.json`), 'utf8')).ppz.ritual
-      for (const k of ['min', 'min_hint', 'min_all', 'min_ex', 'min_div', 'min_note']) expect(p[k], `${l} ${k}`).toBeTruthy()
+      for (const k of ['min', 'min_hint', 'min_all', 'min_ex', 'min_div', 'min_note', 'one_of', 'deferred_note']) expect(p[k], `${l} ${k}`).toBeTruthy()
     }
   })
 })

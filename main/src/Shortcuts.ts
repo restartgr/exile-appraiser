@@ -25,8 +25,13 @@
  *   (`onRegexQuick` 讓 overlay 取得焦點並叫 renderer 開面板;`onRegexBookmark` 叫 renderer 算字串 → `regex-paste` 送鍵)。只在 overlay 模式註冊。
  * - 2026-12-13:送出複製鍵後沒讀到物品(聊天輸入框有游標時遊戲不複製)→ 切換一次焦點再重送(`copy-refocus.ts`;只在 Windows 的 overlay 模式)。
  */
-import { globalShortcut, screen } from 'electron'
+import { globalShortcut } from 'electron'
 import { uIOhook, UiohookKey } from 'uiohook-napi'
+import { cursorDip } from './cursor'
+import { clipboardOwners } from './linux/session'
+import { note } from './linux/status'
+import { keyTap, keyToggle, type KeyName } from './key-out'
+import { GameHotkeys, describeSent, modsReleased } from './linux/keys'
 import { isModKey, KeyToElectron } from '@ipc/KeyToCode'
 import type { GameId, HostConfigForMain, HotkeyRegistration, ItemTextEvent, ItemTextTarget, OcrRegionPickTarget, RegexBookmarkRunEvent, TimerAction, GuideAction } from '@ipc/types'
 import { HostClipboard } from './HostClipboard'
@@ -38,7 +43,8 @@ import type { OverlayWindow } from './windowing/OverlayWindow'
 import type { GameWindow } from './windowing/GameWindow'
 import type { WidgetAreaTracker } from './windowing/WidgetAreaTracker'
 
-type UiohookKeyT = keyof typeof UiohookKey
+/** Linux 不用 Electron 的:攔到熱鍵後補送的 Ctrl + C 進不了遊戲(見 `GameHotkeys`) */
+const hotkeys = process.platform === 'linux' ? new GameHotkeys() : globalShortcut
 
 export { normalizeHotkey }
 
@@ -77,6 +83,8 @@ export class Shortcuts {
   private released: Promise<void> = Promise.resolve()
   /** 程式自己正按著 Ctrl:手還按著主鍵(D 自動重複)會湊成 Ctrl + D,不是使用者按的 → trigger 略過 */
   private sendingCopy = false
+  /** Linux:正在等使用者放開修飾鍵,這段時間的自動重複略過 */
+  private waitingMods = false
 
   constructor (
     private opts: {
@@ -119,7 +127,7 @@ export class Shortcuts {
     if (opts.mode === 'overlay') {
       uIOhook.on('keydown', (e) => {
         if (!this.isRegistered || this.missPending) return
-        const hit = matchCopyHotkey(this.actions, e, key => UiohookKey[key as UiohookKeyT])
+        const hit = matchCopyHotkey(this.actions, e, key => UiohookKey[key as KeyName])
         if (!hit) return
         const at = Date.now()
         this.missPending = true
@@ -150,7 +158,7 @@ export class Shortcuts {
   /** 聊天指令 / 倉庫搜尋的真實送鍵(uiohook keyTap)與剪貼簿;純邏輯與按鍵序列在 text-box.ts(測試注入假的) */
   private textBoxDeps (): TextBoxDeps {
     return {
-      tap: (key, mods) => { uIOhook.keyTap(UiohookKey[key as UiohookKeyT], mods.map(m => UiohookKey[m as UiohookKeyT])) },
+      tap: (key, mods) => { keyTap(key, mods) },
       clipboard: this.clipboard
     }
   }
@@ -187,13 +195,14 @@ export class Shortcuts {
     this.isRegistered = true
     this.taken = this.actions.filter(entry => !this.registerOne(entry))
     console.log(`[shortcuts] register ${this.actions.map(a => a.shortcut).join(' / ')}${this.taken.length ? `(失敗:${this.taken.map(a => a.shortcut).join(', ')})` : ''}`)
+    note('熱鍵', this.taken.length ? 'fail' : 'ok', this.taken.length ? `註冊不到(被別的程式佔用或鍵盤配置沒有這個鍵):${this.taken.map(a => a.shortcut).join('、')}` : `註冊 ${this.actions.length} 組`)
     this.syncRetry()
     return this.resultOf(this.taken)
   }
 
   private registerOne (entry: ShortcutAction): boolean {
     const accelerator = shortcutToElectron(entry.shortcut)
-    return accelerator != null && globalShortcut.register(accelerator, () => { this.trigger(entry) })
+    return accelerator != null && hotkeys.register(accelerator, () => { this.trigger(entry) })
   }
 
   private resultOf (taken: ShortcutAction[]): HotkeyRegistration {
@@ -230,7 +239,7 @@ export class Shortcuts {
 
   private unregister () {
     if (!this.isRegistered) return
-    globalShortcut.unregisterAll()
+    hotkeys.unregisterAll()
     this.isRegistered = false
     this.syncRetry()
     console.log('[shortcuts] unregister(遊戲視窗不在前景)')
@@ -249,7 +258,7 @@ export class Shortcuts {
   }
 
   private trigger (entry: ShortcutAction, fromGamepad = false) {
-    if (this.sendingCopy && !fromGamepad) return
+    if ((this.sendingCopy || this.waitingMods) && !fromGamepad) return
     this.lastTriggerAt = Date.now()
     if (!fromGamepad) console.log(`[shortcuts] 觸發 ${entry.shortcut} (${entry.action.type})`)
     if (entry.action.type === 'ocr-reveal') {
@@ -296,13 +305,23 @@ export class Shortcuts {
       // 手把:鍵盤上沒有要放開的鍵
     } else if (entry.keepModKeys) {
       const nonModKey = entry.shortcut.split(' + ').filter(key => !isModKey(key))[0]
-      uIOhook.keyToggle(UiohookKey[nonModKey as UiohookKeyT], 'up')
+      keyToggle(nonModKey as KeyName, 'up')
     } else {
       const keys = entry.shortcut.split(' + ')
       releaseKeys(keys)
       if (entry.action.type === 'copy-item') releaseKeys(keys.flatMap(key => RIGHT_SIDE[key] ?? []))
+      const mods = keys.filter(key => isModKey(key))
+      if (process.platform === 'linux' && mods.length && entry.action.type !== 'toggle-overlay') {
+        this.waitingMods = true
+        void modsReleased(mods).finally(() => { this.waitingMods = false; this.run(entry, false) })
+        return
+      }
     }
+    this.run(entry, fromGamepad)
+  }
 
+  /** 熱鍵的按鍵已放開,執行會動到鍵盤或焦點的動作 */
+  private run (entry: ShortcutAction, fromGamepad: boolean) {
     const { action } = entry
     if (action.type === 'regex-quick') {
       this.opts.onRegexQuick?.()
@@ -333,7 +352,8 @@ export class Shortcuts {
       return
     }
 
-    const pressPosition = screen.getCursorScreenPoint()
+    if (action.type !== 'copy-item') return // trigger 已處理其他種類
+    const pressPosition = cursorDip()
     this.opts.beforeItemCopy?.()
     void this.copyAndReadItem(action.focusOverlay, entry, pressPosition, action.target, fromGamepad).catch((e: unknown) => { console.warn('[shortcuts] 查價熱鍵失敗', e) })
   }
@@ -402,9 +422,11 @@ export class Shortcuts {
       await refocus
       // 逾時 = 游標下沒有物品,靜默;其他錯誤(讀剪貼簿失敗)才記 log
       if (!(e instanceof Error && e.message.includes('timed out'))) console.warn('[shortcuts] 讀剪貼簿失敗', e)
+      if (process.platform === 'linux') note('複製物品', 'fail', `${(e as Error).message}(游標下沒有物品時是正常的);剪貼簿提供者 ${clipboardOwners()},${describeSent()},遊戲前景 ${String(this.opts.poeWindow?.targetHasFocus)}`, true)
       return
     }
     this.opts.areaTracker?.removeListeners()
+    note('複製物品', 'ok', '讀到物品文字')
     console.log(`[shortcuts] 讀到物品文字 ${clipboard.length} 字元(詞綴標頭 ${clipboard.match(/^\{.+\}\s*$/gm)?.length ?? 0} 個),focusOverlay=${focusOverlay},游標 ${pressPosition.x},${pressPosition.y}`)
     this.opts.onItem(target ? { clipboard, position: pressPosition, focusOverlay, target } : { clipboard, position: pressPosition, focusOverlay })
     const { overlay } = this.opts
@@ -415,7 +437,7 @@ export class Shortcuts {
 }
 
 function releaseKeys (keys: string[]) {
-  for (const key of [...keys].reverse()) uIOhook.keyToggle(UiohookKey[key as UiohookKeyT], 'up')
+  for (const key of [...keys].reverse()) keyToggle(key as KeyName, 'up')
 }
 
 /**
@@ -458,9 +480,9 @@ function trackHeldKeys (gate: Pick<UiohookGate, 'acquire' | 'release'>, entry: S
  */
 async function pressKeysToCopyItemText (pressedModKeys: string[] = [], keepDown: string[] = []): Promise<void> {
   const press = process.platform === 'darwin' || !pressedModKeys.includes('Ctrl')
-  if (press) uIOhook.keyToggle(UiohookKey.Ctrl, 'down')
-  uIOhook.keyTap(UiohookKey.C)
+  if (press) keyToggle('Ctrl', 'down')
+  keyTap('C')
   if (!press || keepDown.includes('Ctrl')) return
   await new Promise<void>(resolve => { setTimeout(resolve, RELEASE_DELAY_MS) })
-  uIOhook.keyToggle(UiohookKey.Ctrl, 'up')
+  keyToggle('Ctrl', 'up')
 }

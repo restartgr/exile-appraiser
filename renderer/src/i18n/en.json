@@ -49,8 +49,8 @@
       "press": "Press buttons…",
       "duplicate": "Same buttons as another action; both will fire",
       "no_record": "The browser preview cannot read controllers. Record in the app's settings window.",
-      "unavailable": "Controllers can't be read (needs Windows); keyboard hotkeys still work.",
-      "nav": "Navigating: while the floating menu, a locked price panel or the settings window is open, use the D-pad / left stick to move, ✕ (A) to press, ○ (B) to close and return to the game, the right stick to scroll, L1 / R1 for previous / next, L2 / R2 to switch settings tabs; left / right changes dropdowns and sliders.",
+      "unavailable": "Controllers can't be read; keyboard hotkeys still work.",
+      "nav": "Navigating: while the floating menu, a locked price panel or the settings window is open, use the D-pad / left stick to move, ✕ (A) to press, ○ (B) to close and return to the game, the right stick to scroll, L1 / R1 for previous / next, L2 / R2 to switch settings tabs; left / right changes dropdowns and sliders; △ (Y) / □ (X) raise / lower number fields.",
       "overlay_only": "Controller buttons only work in overlay mode."
     },
     "augment": {
@@ -87,6 +87,12 @@
         "2weeks": "within 2 weeks",
         "1month": "within 1 month",
         "2months": "within 2 months"
+      },
+      "only": {
+        "exalted": "Exalted prices only",
+        "chaos": "Chaos prices only",
+        "divine": "Divine prices only",
+        "exalted_divine": "Exalted/Divine prices only"
       },
       "time_hint": "Only items listed {time} are searched, and none matched.",
       "time_hint_clear": "Search any time",
@@ -169,6 +175,13 @@
       "normal": "Regular",
       "group": "Search as",
       "title_normal": "Search the regular mod (fractured or not)"
+    },
+    "mod_count": {
+      "title": "Number of modifiers: #",
+      "group": "Number of modifiers",
+      "all": "All",
+      "prefix": "Prefix",
+      "suffix": "Suffix"
     },
     "mod_cards": {
       "raw": "Raw mods",
@@ -264,6 +277,8 @@
       "status_checking": "Checking…",
       "status_error": "Unavailable: {error}",
       "status_model_load": "Unavailable: the built-in text recognition could not start, most likely because antivirus removed or blocked its files. Add the ExileAppraiser install folder to your antivirus exclusions, reinstall, then try again",
+      "status_compat_download": "This CPU needs a separate recognition engine. Downloading it now (about 6 MB); detection starts when it finishes",
+      "status_compat_failed": "Unavailable: this CPU needs a separate recognition engine and the download failed. Make sure GitHub is reachable, then press Check again",
       "status_preview": "Cannot check from the browser preview",
       "check": "Check again",
       "region": {
@@ -345,6 +360,8 @@
       "hint": "While the Ritual favours panel is open, a list beside it shows each reward's name and price, most expensive first.",
       "enabled": "Show prices automatically",
       "more": "…{n} more possible",
+      "one_of": "one of {n} (same icon)",
+      "deferred_note": "{n} deferred, not listed",
       "region": "Panel area",
       "region_unset": "Not set (found automatically)",
       "region_hint": "Once you mark the reward grid of the favours panel, prices are only read when the panel appears there; the stash, shops and other screens are ignored. The panel moves sideways depending on which side windows are open, so mark it the way you normally play (for example with the inventory open). If it moves, mark it again or clear the area to go back to automatic.",
@@ -1174,7 +1191,8 @@
         "Expedition": "Expedition",
         "Delirium": "Delirium",
         "Breach": "Breach",
-        "Verisium": "Verisium"
+        "Verisium": "Verisium",
+        "Forgemarks": "Forgemarks & Bloodmarks"
       },
       "enable": "Turn on price track",
       "disable": "Turn off price track",
@@ -1203,6 +1221,11 @@
       "empty_pinned_page": "Nothing pinned yet · pin items from “All”"
     },
     "trade_error": {
+      "login": {
+        "title": "Sign in to the trade site to search this item",
+        "body": "The trade site lowered its limit for signed-out searches, and this one is over it. Press \"Sign in to trade site\", sign in to your PoE account in the window that opens, then come back and press Retry. Signing in with Chrome or another browser does not help. If it still happens after signing in, select fewer filters.",
+        "open": "Sign in to trade site"
+      },
       "rate_limit": {
         "title": "Trade site rate limit",
         "body": "Too many searches in a short time, so the trade site is not accepting new ones. Wait a moment, then press Retry.",
@@ -1251,6 +1274,12 @@
       "mode_any": "Any of",
       "mode_all": "All of",
       "mode_none": "None of",
+      "mode_any_n": "Any {n} of",
+      "need_before": "At least",
+      "need_after": "matched",
+      "need_tip": "How many of the ticked modifiers an item needs before it lights up. 1 = any one of them. Higher numbers and more ticks make a longer string.",
+      "need_too_many": "Too many combinations to fit in 250 characters. Tick fewer modifiers or change the number.",
+      "conflict_tooMany": "Too many \"at least n\" combinations ({text}); no string was made",
       "mode_none_tip": "\"None of\" builds an exclusion string (leading !) that hides items carrying these modifiers.",
       "picked": "Picked {n} / {total}",
       "bilingual": "Bilingual",
@@ -1401,6 +1430,12 @@
       "imv_picked_only": "Ticked only",
       "imv_count": "Showing {shown} of {total} matches",
       "imv_more": "{n} more match. Type more words or pick a category to narrow it down.",
+      "mod_value_hint": "Tick a modifier to set a minimum and maximum on the right (e.g. Pack Size min 6). Leave blank for any value.",
+      "solo": "Enough alone",
+      "solo_tip": "When on, an item with this modifier lights up by itself. The other ticked modifiers still need to reach the count.",
+      "solo_hint": "Modifiers marked “Enough alone” light up by themselves; the others need at least {n} matches.",
+      "mod_value_min": "Min",
+      "mod_value_max": "Max",
       "imv_note": "Only modifiers with exactly one number are listed (multi-value ones such as \"Adds # to # Fire Damage\" are not). Whole numbers only: decimal modifiers are left out, and negative values (e.g. \"-5% to Fire Resistance\") count as positive under ≥. Some fragments are anchored to the start / end of the line to keep longer modifiers with the same words out.",
       "imv_hint": "Follows the mode above: with \"Any of\", one ticked value is enough; in the other modes every ticked value must hold. Editing a value ticks the row. The ≤ / range upper bound is at most 999; ≥ has no upper bound. Each fragment is the whole modifier line by default, shortened word by word only when too long, and never matches another modifier.",
       "op_ge": "≥",
@@ -1669,7 +1704,7 @@
     "section_panel": "Panel display",
     "trade_captcha": "Trade site check",
     "trade_captcha_open": "Open check window",
-    "trade_captcha_help": "If price checks are blocked by a Cloudflare challenge, open the trade site here and complete it.",
+    "trade_captcha_help": "If price checks are blocked by a Cloudflare challenge or show \"Query is too complex\", open the trade site here to complete the check or sign in to your PoE account. Signing in with Chrome or another browser does not help.",
     "item_hover_help": "In overlay mode it appears to the left of the panel; in window mode above or below the row.",
     "overlay_gate": "The features on this page are only available in overlay mode.",
     "overlay_gate_go": "Turn on overlay in Game & window",

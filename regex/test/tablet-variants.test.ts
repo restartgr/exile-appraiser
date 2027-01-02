@@ -41,10 +41,11 @@ const withAlts = raw.pages.flatMap(p => (p.entries ?? [])
 describe('依 roll 值換寫法的詞綴:單選產生的字串命中每一種寫法', () => {
   it('碑牌頁確實有這類列(守門不是空轉)', () => {
     const tablet = withAlts.filter(x => x.pageId === 'tablet_mods')
+    // 1.0:TowerExpeditionFrozenBosses、TowerMapAdditionalModifier 的 roll 由 1–2 改成固定 1,只剩一種寫法
     expect(tablet.map(x => x.e.id).sort()).toEqual([
       'TowerAdditionalEssence1', 'TowerAdditionalShrine1', 'TowerAdditionalStrongbox1',
       'TowerBreachAdditionalRares', 'TowerExpeditionAdditionalSentinels', 'TowerExpeditionBuriedStrongboxes',
-      'TowerExpeditionFrozenBosses', 'TowerExpeditionUnearthedRares', 'TowerExpeditionVaalRemnants', 'TowerMapAdditionalModifier',
+      'TowerExpeditionUnearthedRares', 'TowerExpeditionVaalRemnants',
       'TowerMapBossAdditionalSpirit', 'TowerRitualAdditionalReroll'])
     const sentinels = tablet.find(x => x.e.id === 'TowerExpeditionAdditionalSentinels')!.e
     expect(sentinels.zh).toEqual(['地圖中的探險含有1個額外維里西姆守望'])
@@ -194,6 +195,18 @@ describe('實機碑牌的詞綴,碑牌頁單選都搜得到', () => {
     const r = corpus.build([n], 'any')
     expect(r.unresolved).toEqual([])
     expect(hits(r.usedTokens, printed), `${r.query} 要命中「${printed}」`).toBe(true)
+  })
+})
+
+// 2026-12-31 玩家回報:遊戲印的沒有「你地圖內的」,照地圖版的寫法產生的字串選不到
+describe('碑牌「傳奇怪物會擁有#個額外的詞綴」', () => {
+  const p = page('tablet_mods')
+  const n = p.entries.findIndex(e => e.id === 'TowerMapAdditionalUniqueMonsterModifier')
+  it.each(['any', 'all'] as const)('%s:照遊戲印的寫法亮', (mode) => {
+    const { query } = combine({ lang: 'zh', mode, pages: [{ page: p, picks: [n] }] })
+    expect(query).not.toContain('你')
+    const ok = query.match(/"[^"]*"|\S+/g)!.map(t => t.replace(/"/g, '')).every(t => ['輻照碑牌', '傳奇怪物會擁有1個額外的詞綴'].some(l => new RegExp(t, 'i').test(l)))
+    expect(ok, query).toBe(true)
   })
 })
 

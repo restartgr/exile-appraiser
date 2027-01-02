@@ -88,6 +88,72 @@ describe('祭祀面板:真實截圖', () => {
   })
 })
 
+describe('已延後的獎勵:右下角有延後標記(2026-12-31 使用者截圖)', () => {
+  const at = async (file: string, H: number) => {
+    const W = Math.round(2560 * H / 1440)
+    const full = await sharp({ create: { width: 2560, height: 1440, channels: 3, background: BLANK } })
+      .composite([{ input: path.join(HERE, 'fixtures', file), left: LEFT, top: 216 }]).png().toBuffer()
+    return got(await pixels(await sharp(full).resize(W, H).png().toBuffer(), W, H), H).r
+  }
+  it.each([1080, 1440, 2160])('client 高 %i:灰色的全是已延後,有顏色的都不是', async (H) => {
+    const r = await at('favours-deferred-01.webp', H)
+    expect(r.unknownCells).toBe(0)
+    expect(r.rewards.filter(x => x.deferred).map(x => [x.col, x.row, x.w, x.h])).toEqual([[0, 0, 1, 1], [0, 1, 1, 1], [0, 2, 2, 2], [0, 4, 1, 1], [0, 5, 1, 1], [0, 6, 1, 1], [0, 7, 1, 1]])
+    expect(r.rewards.filter(x => !x.deferred).map(x => x.items.join(' / '))).toEqual([
+      'Radiant Grief', 'Gifts from Above', 'Birthright Buckle', "Erian's Cobble", 'Blackheart', 'Omen of Bartering', "Brynhand's Mark", 'Dusk Vigil'])
+    const two = await at('favours-deferred-02.webp', H)
+    expect(two.rewards.filter(x => x.deferred).map(x => [x.col, x.row])).toEqual([[0, 0]])
+    expect(two.rewards).toHaveLength(9)
+  })
+  it('貢禮不夠的灰色沒有標記 → 不算已延後', async () => {
+    const r = await at('favours-1440p-01.webp', 1440)
+    expect(r.rewards.some(x => x.grey)).toBe(true)
+    expect(r.rewards.filter(x => x.deferred)).toEqual([])
+  })
+})
+
+describe('手把介面:面板比鍵盤滑鼠介面低約 56 px(2026-12-30 使用者回報找不到面板)', () => {
+  // 使用者截圖(原圖 2560×1440,收到的是縮成 2000 寬的,放大回來)裁出面板
+  const pad = async (H: number) => {
+    const W = Math.round(2560 * H / 1440)
+    const full = await sharp({ create: { width: 2560, height: 1440, channels: 3, background: BLANK } })
+      .composite([{ input: path.join(HERE, 'fixtures/favours-gamepad-01.webp'), left: 241, top: 216 }]).png().toBuffer()
+    return await pixels(await sharp(full).resize(W, H).png().toBuffer(), W, H)
+  }
+  for (const H of [1080, 1440, 2160]) {
+    it(`client 高 ${H}:6 件全部認出`, async () => {
+      const { g, r, rows } = got(await pad(H), H)
+      const k = H / 1440
+      expect(Math.abs(g.x - 298 * k)).toBeLessThan(3 * k + 1)
+      expect(Math.abs(g.y - 411 * k)).toBeLessThan(3 * k + 1)
+      expect(rows).toEqual([
+        [0, 1, 2, 3, 'Gloamgown'], [0, 4, 2, 2, 'Shankgonne'], [0, 6, 2, 3, 'Soul Mantle'], [0, 9, 1, 1, 'Venopuncture'],
+        [2, 0, 2, 3, "Daresso's Defiance"], [2, 3, 2, 2, 'Birth of Fury']
+      ])
+      expect(r.unknownCells).toBe(0)
+    })
+  }
+})
+
+describe('左邊幾欄的格線被物品蓋住:不能整片往右偏', () => {
+  // 先縮放再貼(和遊戲一樣,面板可以落在任何像素位置);手把那張第一列是空的(獎勵已拿走)
+  const at = async (H: number, left: number) => {
+    const k = H / 1440
+    const m = await sharp(path.join(HERE, 'fixtures/favours-gamepad-01.webp')).metadata()
+    const panel = await sharp(path.join(HERE, 'fixtures/favours-gamepad-01.webp')).resize(Math.round(m.width * k), Math.round(m.height * k), { fit: 'fill' }).png().toBuffer()
+    const W = Math.round(H * 1.6)
+    return await pixels(await sharp({ create: { width: W, height: H, channels: 3, background: BLANK } }).composite([{ input: panel, left, top: Math.round(216 * k) }]).png().toBuffer(), W, H)
+  }
+  for (const [H, left] of [[1200, 94], [1200, 200], [1024, 30], [1050, 61], [900, 97], [768, 150], [1440, 241]]) {
+    it(`client 高 ${H}、面板左緣 ${left}:6 件、位置正確`, async () => {
+      const { g, rows, r } = got(await at(H, left), H)
+      expect(Math.abs(g.x - left - 57 * H / 1440)).toBeLessThan(3)
+      expect(rows.map(x => [x[0], x[1]])).toEqual([[0, 1], [0, 4], [0, 6], [0, 9], [2, 0], [2, 3]])
+      expect(r.unknownCells).toBe(0)
+    })
+  }
+})
+
 describe('傳奇藥劑:祭祀給的是 0 充能,遊戲畫成空瓶', () => {
   // 使用者 2026-12-28 的截圖(一格約 49 px,放大貼到 1440p 面板的空位)
   const at = async () => {

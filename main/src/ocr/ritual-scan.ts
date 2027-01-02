@@ -129,6 +129,7 @@ export class RitualScan {
   private cursorTimer: unknown = null
   private running = false
   private ticking = false
+  private lastError: string | null = null
   private ui: RuneshapeUiState = { panel: false, settings: false, picker: false }
   private block: RitualBlock | null = null
   private blackMs = 0
@@ -238,9 +239,14 @@ export class RitualScan {
     if (this.ticking) return 'overlap'
     this.ticking = true
     try {
-      return await this.run()
+      const r = await this.run()
+      this.lastError = null
+      return r
     } catch (e) {
-      this.deps.log?.(`[ritual] 掃描失敗:${e instanceof Error ? e.message : String(e)}`)
+      const message = e instanceof Error ? e.message : String(e)
+      // 連續同一種錯誤只記一次,不然會把記錄洗掉
+      if (message !== this.lastError) this.deps.log?.(`[ritual] 掃描失敗:${message}`)
+      this.lastError = message
       this.answer({ kind: 'error' })
       return 'error'
     } finally {
@@ -474,7 +480,7 @@ export class RitualScan {
   }
 
   private logReading (what: string, cap: ScanCapture, g: RitualGrid, r: RitualReading, ms: number): void {
-    const list = r.rewards.map(x => `${x.col},${x.row} ${x.items.join(' / ')} ${x.score.toFixed(2)}${x.grey ? ' 灰' : ''}`).join(';')
+    const list = r.rewards.map(x => `${x.col},${x.row} ${x.items.join(' / ')} ${x.score.toFixed(2)}${x.deferred ? ' 延後' : x.grey ? ' 灰' : ''}`).join(';')
     this.deps.log?.(`[ritual] ${what}(client ${cap.client.w}×${cap.client.h},第一格 ${Math.round(g.x)},${Math.round(g.y)},格長 ${g.pitch.toFixed(1)},${Math.round(ms)} ms):${r.rewards.length} 件${r.unknownCells ? `、認不出 ${r.unknownCells} 格` : ''}:${list}`)
   }
 }
@@ -502,5 +508,5 @@ function grab (cap: ScanCapture, area: PhysRect): Pixels {
 }
 
 function toRewards (g: RitualGrid, r: RitualReading): RitualScanEvent['rewards'] {
-  return r.rewards.map(x => ({ ...cellRect(g, x.col, x.row, x.w, x.h), items: x.items, unique: x.unique }))
+  return r.rewards.map(x => ({ ...cellRect(g, x.col, x.row, x.w, x.h), items: x.items, unique: x.unique, ...(x.deferred ? { deferred: true } : {}) }))
 }

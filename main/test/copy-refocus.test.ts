@@ -49,6 +49,11 @@ vi.mock('electron', () => ({
   },
   screen: { getCursorScreenPoint: () => ({ x: 10, y: 20 }) }
 }))
+// Linux 用自己的熱鍵攔截(linux/keys.ts):換成同一套假熱鍵,測試在哪個平台跑都一樣
+vi.mock('../src/linux/keys', async (original) => {
+  const { globalShortcut } = await import('electron')
+  return { ...await original<object>(), GameHotkeys: function () { return globalShortcut }, modsReleased: async () => {} }
+})
 vi.mock('uiohook-napi', () => ({
   UiohookKey: new Proxy({}, { get: (_t, k) => k }),
   uIOhook: {
@@ -73,6 +78,11 @@ vi.mock('uiohook-napi', () => ({
     }
   }
 }))
+// 在 Linux 跑測試時送鍵出口走 X11 → 一律接到上面的假鍵盤
+vi.mock('../src/key-out', async () => {
+  const { uIOhook } = await import('uiohook-napi')
+  return { keyTap: (k: never) => { uIOhook.keyTap(k) }, keyToggle: (k: never, s: 'down' | 'up') => { uIOhook.keyToggle(k, s) } }
+})
 
 import { uIOhook } from 'uiohook-napi'
 import { Shortcuts } from '../src/Shortcuts'

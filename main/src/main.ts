@@ -1,8 +1,16 @@
 // ⚠ 必須是第一個 import:uiohook-napi 被任何模組載入之前,原生模組路徑過長時改從短路徑載入(uiohook-prebuild.ts)
 import { uiohookPrebuildResult } from './uiohook-prebuild-init'
+import { X11_ARG, needsX11Relaunch, relaunchAppImage, setupLinux } from './linux/setup'
 import { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, net, powerMonitor, protocol, safeStorage, screen, shell, Tray, type BrowserWindowConstructorOptions, type WebContents } from 'electron'
 import { describeStartError, uiohookGate } from './uiohook-gate'
-import { uIOhook, UiohookKey } from 'uiohook-napi'
+import { uIOhook } from 'uiohook-napi'
+import { cursorPhys } from './cursor'
+import { keyTap } from './key-out'
+import { clientLogs, gameExePaths, protonDocuments } from './linux/paths'
+import { launchOutput, startLinuxDiag, statusReport, steamInputLog, inputNames } from './linux/diag'
+import { markWindow } from './linux/gamescope-overlay'
+import { GameHotkeys } from './linux/keys'
+import { isGamescope } from './linux/session'
 import { StashScroll } from './stash-scroll'
 import { CtrlWatcher } from './ctrl-watch'
 import { GamepadHotkeys, GamepadWatcher } from './gamepad'
@@ -41,6 +49,7 @@ import { RevealScan } from './ocr/reveal-scan'
 import { runOcrSelftest, runRuneshapeSelftest } from './ocr/selftest'
 import { loadLocateIndex } from './ocr/locate-data'
 import { ocrLangFor, textLangFor } from './ocr/ocr-lang'
+import { fitRegion } from '../../core/src/ocr-region'
 import { createOverlayClientCapture, displayPhysRect, toScanCapture } from './ocr/capture'
 import { captureBenchMode, reminderDevOptions } from './cli-flags'
 import {
@@ -52,7 +61,7 @@ import {
   reminderMessage, type ReminderAction, type ReminderButton, type ReminderMessage, type ReminderTarget
 } from './update-reminder'
 import { ConfigFile, writeFileAtomic } from './config-file'
-import { APP_USER_MODEL_ID, createDesktopShortcut } from './desktop-shortcut'
+import { APP_USER_MODEL_ID, createDesktopShortcut, createLinuxShortcut } from './desktop-shortcut'
 import { FilterSyncService } from './filter-sync/service'
 import { filterSyncBaseFrom } from './filter-sync/core'
 import { filterSyncToast } from './filter-sync/notice'
@@ -79,6 +88,7 @@ import {
   TOAST_FADE_MS, TOAST_VISIBLE_MS, configRecoveredToastMessage, diskShortageToastMessage, gameNoAccessToastMessage, hotkeyTakenToastMessage, isFirstRunAfterUpdate, needsOcr, ocrFailedToastMessage, ocrRegionPicked, parseLastRun, priceCheckHotkeyLabel, scanToastMessage, serializeLastRun,
   shouldShowGameAttachToast, shouldShowStartupToast, startupInstallToastMessage, stashArmMissToastMessage, ritualRefreshToastMessage, toastBounds, toastHtml, toastLang, toastMessage, toastWorkArea, type ScanToastKind, type ToastMessage
 } from './startup-toast'
+import { createTradeWindow } from './trade-window'
 
 // WP-S:`--ocr-selftest <png>`:無視窗跑 OCR(capture 以外的整條)後結束;不拿單一實例鎖、不建視窗/托盤/熱鍵。
 // WP-R2:`--runeshape-selftest <png>`:同上,跑符文塑形掃描管線(變化偵測 + OCR)。
@@ -140,9 +150,16 @@ console.log(uiohookPrebuildResult.message)
  * 無輸入的控制方式(自動驗證 / 腳本用),見 docs/release-flow.md「本機實測」。
  */
 const CONTROL_REQUEST = ['--quit', '--install-update'].find(f => process.argv.includes(f))
-let skipStartup = OCR_SELFTEST != null || TOAST_SELFTEST != null || CAPTURE_BENCH || UIOHOOK_SELFTEST || STASH_SELFTEST != null
+setupLinux()
+const X11_RELAUNCH = needsX11Relaunch(process.platform, process.env, process.argv)
+let skipStartup = X11_RELAUNCH || OCR_SELFTEST != null || TOAST_SELFTEST != null || CAPTURE_BENCH || UIOHOOK_SELFTEST || STASH_SELFTEST != null
 
-if (OCR_SELFTEST != null) {
+if (X11_RELAUNCH) {
+  console.log('[linux] Wayland 桌面 → 改用 X11 重新啟動')
+  const args = [...process.argv.slice(1), X11_ARG]
+  if (!relaunchAppImage(args)) app.relaunch({ args })
+  app.exit(0)
+} else if (OCR_SELFTEST != null) {
   (RUNESHAPE_SELFTEST != null ? runRuneshapeSelftest(RUNESHAPE_SELFTEST, process.argv) : runOcrSelftest(OCR_SELFTEST, process.argv))
     .then((code) => { app.exit(code) })
     .catch((e) => { console.error('[ocr-selftest]', e); app.exit(1) })
@@ -241,7 +258,8 @@ function openExternalSafe (url: unknown, source: string): Promise<void> {
     return Promise.reject(new Error('open-external: only http(s) URLs are allowed'))
   }
   console.log(`[main] 系統瀏覽器開啟(${source}):${new URL(url).host}`)
-  return shell.openExternal(url)
+  // SteamOS 遊戲模式看不到一般瀏覽器的視窗 → 用 Steam 內建的瀏覽器
+  return shell.openExternal(isGamescope() ? `steam://openurl/${url}` : url)
 }
 
 /**
@@ -297,7 +315,6 @@ if (shouldDisableHardwareAcceleration({ skipStartup, setting: HW_ACCEL_SETTING }
 if (!skipStartup) console.log(`[main] 硬體加速 ${HW_ACCEL_SETTING ? '開' : '關'}(設定 hardwareAcceleration)`)
 
 let win: BrowserWindow | null = null
-let captchaWin: BrowserWindow | null = null
 let tray: Tray | null = null
 let quitting = false
 
@@ -333,6 +350,9 @@ function writeGameToConfig (game: GameId) {
   console.log(`[main] config.json game → ${game}`)
 }
 
+/** 使用者真正執行的檔案:可攜版 exe、AppImage;安裝版 → undefined(= 目前的執行檔) */
+const appFile = process.env.PORTABLE_EXECUTABLE_FILE ?? process.env.APPIMAGE
+
 /**
  * 自我重新啟動(overlay 只能 attach 一次,換遊戲/換標題/換視窗模式都走這裡;見 docs/game-auto-switch.md)。
  * `app.exit` 不發 will-quit,所以 uiohook 在這裡停;先放單一實例鎖,新行程才不會被舊行程擋掉。
@@ -344,9 +364,8 @@ function relaunchSelf (reason: string) {
   quitting = true
   uiohookGate.shutdown()
   app.releaseSingleInstanceLock()
-  // 可攜版的 execPath 在解壓暫存目錄裡,舊行程一結束就被刪掉 → 從可攜 exe 本體重新開
-  const portableExe = process.env.PORTABLE_EXECUTABLE_FILE
-  app.relaunch({ args, ...(portableExe ? { execPath: portableExe } : {}) })
+  // 可攜版的 execPath 在暫存目錄裡,舊行程一結束就不見 → 從檔案本體重新開
+  if (!relaunchAppImage(args)) app.relaunch({ args, ...(appFile ? { execPath: appFile } : {}) })
   app.exit(0)
 }
 
@@ -542,6 +561,7 @@ function createToastWindow (bounds: WorkArea, opts: { clickable: boolean, label:
     webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false }
   })
   t.setAlwaysOnTop(true, 'screen-saver')
+  if (isGamescope()) markWindow(t, false)
   if (!opts.clickable) t.setIgnoreMouseEvents(true)
   t.setMenu(null)
   denyNewWindows(t.webContents, opts.label)
@@ -799,6 +819,8 @@ function createTray (actions: TrayActions) {
   trayActions = actions
   rebuildTrayMenu(initialTrayLang())
   tray.on('double-click', actions.show)
+  // Linux 收不到雙擊
+  if (process.platform === 'linux') tray.on('click', actions.show)
 }
 
 /** 瀏覽器預覽(WP-P,docs/browser-preview.md):`--preview` 啟動即開伺服器並印網址;托盤 / 設定「一般」分頁可隨時開。 */
@@ -850,6 +872,7 @@ if (!skipStartup) app.whenReady().then(() => {
   void new LogFileWriter({ dir: LOG_DIR(), isOwnFile: isStashCaptureFile }).purgeOld().then((removed) => {
     if (removed.length) console.log(`[log] 已刪除 ${removed.length} 個 7 天前的倉庫擷取檔`)
   })
+  startLinuxDiag()
   logEmit = (entries) => { send('log-lines', entries) }
   // 視窗重新載入(F5 / 開發模式熱重載)後 renderer 的訂閱就沒了:重置,記錄分頁重新掛上時會再送 log-subscribe
   w.webContents.on('did-start-loading', () => { appLog.setSubscribed(false) })
@@ -923,8 +946,8 @@ if (!skipStartup) app.whenReady().then(() => {
   // 效能修正第 17 步:擷取先用 overlay 原生 screenshot()(只抓 attach 的遊戲 client、同步數十 ms),throw / 尺寸不符 / 全黑才退回 desktopCapturer;
   // 視窗模式沒有 attach 的遊戲視窗(掃描本來就不跑,scanBlock = not-overlay),不傳 screenshot = 一律 desktopCapturer
   const clientCapture = createOverlayClientCapture({
-    // screenshot() 只有 Windows 實作,其他平台直接走 desktopCapturer
-    screenshot: poeWindow && process.platform === 'win32' ? () => poeWindow!.screenshot() : undefined,
+    // macOS 沒有 screenshot(),直接走 desktopCapturer
+    screenshot: poeWindow && process.platform !== 'darwin' ? () => poeWindow!.screenshot() : undefined,
     shotBounds: () => poeWindow?.bounds ?? { x: 0, y: 0, width: 0, height: 0 },
     log: (msg) => { console.log(msg) }
   })
@@ -951,7 +974,7 @@ if (!skipStartup) app.whenReady().then(() => {
     config: () => ({
       enabled: hostCfg?.revealAutoEnabled !== false,
       game: hostCfg?.game ?? 'poe1',
-      region: hostCfg?.ocrRegion ?? null,
+      region: fitRegion(hostCfg?.ocrRegion, gameBounds(), 'center'),
       intervalMs: hostCfg?.revealIntervalMs ?? DEFAULT_SCAN_INTERVAL_MS
     }),
     env: scanEnv,
@@ -974,7 +997,7 @@ if (!skipStartup) app.whenReady().then(() => {
     config: () => ({
       enabled: hostCfg?.runeshapeEnabled === true,
       game: hostCfg?.game ?? 'poe1',
-      region: hostCfg?.runeshapeRegion ?? null,
+      region: fitRegion(hostCfg?.runeshapeRegion, gameBounds(), 'left'),
       intervalMs: hostCfg?.runeshapeIntervalMs ?? DEFAULT_SCAN_INTERVAL_MS
     }),
     env: scanEnv,
@@ -991,7 +1014,7 @@ if (!skipStartup) app.whenReady().then(() => {
   })
   // PoE1 倉庫價格疊層:游標停在哪一格(只在疊層顯示中 + 遊戲前景時輪詢;不裝掛鉤、不送輸入)
   const stashCursor = new StashCursor({
-    cursor: () => screen.dipToScreenPoint(screen.getCursorScreenPoint()),
+    cursor: () => cursorPhys(),
     bounds: gameBounds,
     active: () => Boolean(poeWindow?.isActive),
     layouts: () => loadStashLayouts(),
@@ -1006,7 +1029,7 @@ if (!skipStartup) app.whenReady().then(() => {
       enabled: hostCfg != null && hostCfg.stashPricesEnabled !== false,
       game: hostCfg?.game ?? 'poe1',
       intervalMs: hostCfg?.stashPricesIntervalMs ?? DEFAULT_SCAN_INTERVAL_MS,
-      region: hostCfg?.stashRegion ?? null,
+      region: fitRegion(hostCfg?.stashRegion, gameBounds(), 'left'),
       readQuantity: hostCfg?.stashReadQuantity !== false,
       realm: hostCfg?.realm === 'tw' ? 'tw' : 'intl',
       triggerMode: stashTriggerMode()
@@ -1035,9 +1058,9 @@ if (!skipStartup) app.whenReady().then(() => {
   // PoE2 祭祀面板(恩賜之物)價格:圖示比對;OCR 只確認上方有「貢禮」
   const ritualScan = new RitualScan({
     config: () => ({
-      enabled: hostCfg != null && hostCfg.ritualPricesEnabled !== false,
+      enabled: hostCfg?.ritualPricesEnabled === true,
       game: hostCfg?.game ?? 'poe1',
-      region: hostCfg?.ritualRegion ?? null
+      region: fitRegion(hostCfg?.ritualRegion, gameBounds(), 'center')
     }),
     env: scanEnv,
     hotkeyHold,
@@ -1045,7 +1068,7 @@ if (!skipStartup) app.whenReady().then(() => {
     captureBlackMs: () => clientCapture.blackLatchRemainingMs(),
     drawPending: () => scanMask.pending(Date.now()),
     matcher: () => loadRitualMatcher(),
-    cursor: () => screen.dipToScreenPoint(screen.getCursorScreenPoint()),
+    cursor: () => cursorPhys(),
     log: (msg) => { console.log(msg) },
     send: (ev) => {
       scanMask.noteSent('ritual', ev.seq, Date.now())
@@ -1164,11 +1187,19 @@ if (!skipStartup) app.whenReady().then(() => {
   app.on('will-quit', () => { ctrlWatch?.dispose() })
   // 2026-12-21 手把熱鍵(gamepad.ts):只在 overlay 模式;有設定手把按鍵且遊戲在前景、或設定頁在錄製時才輪詢 XInput
   const gamepadWatcher = windowMode === 'overlay' && poeWindow ? new GamepadWatcher({ spawn: spawnGamepadProc }) : undefined
+  // Linux 錄製時的 Esc 一律吃掉:Steam 還在桌面配置時,手把的 ○ / B 會變成鍵盤 Esc(2026-12-31 玩家:按 ○ 視窗就關掉)。
+  // 所以也不能當成取消,要取消按畫面上的按鈕
+  const recordEsc = process.platform === 'linux' ? new GameHotkeys() : null
+  const endRecord = (): void => { recordEsc?.unregisterAll(); overlay?.holdGameFocus(false) }
   const gamepad = gamepadWatcher
     ? new GamepadHotkeys({
       watcher: gamepadWatcher,
       onAction: (action) => { shortcuts.triggerGamepad(action) },
-      onRecord: (e) => { send('gamepad-record', e) },
+      onRecord: (e) => {
+        if (e.done) endRecord()
+        send('gamepad-record', e)
+      },
+      onRecordTimeout: () => { if (process.platform === 'linux') console.log(`[gamepad] 遊戲${poeWindow?.targetHasFocus ? '在' : '不在'}前景;Steam 最近的手把配置切換:${steamInputLog()};輸入裝置:${inputNames()}`) },
       // 2026-12-21 介面操控:overlay 可互動時把手把狀態交給 renderer;○ / B = overlay 裡按 Esc
       onNav: (mask) => { send('gamepad-nav', mask) },
       onBack: () => { console.log('[gamepad] ○ / B → 回遊戲'); overlay?.assertGameActive() }
@@ -1176,7 +1207,7 @@ if (!skipStartup) app.whenReady().then(() => {
     : undefined
   if (gamepad && overlay) {
     const prevInteractable = overlay.onInteractableChange
-    overlay.onInteractableChange = (v) => { prevInteractable?.(v); gamepad.setUiActive(v) }
+    overlay.onInteractableChange = (v) => { prevInteractable?.(v); if (!v) recordEsc?.unregisterAll(); gamepad.setUiActive(v); if (process.platform === 'linux') gamepadWatcher?.setGrab(v) }
   }
   poeWindow?.on('active-change', (isActive) => {
     gamepad?.setGameActive(isActive)
@@ -1192,7 +1223,7 @@ if (!skipStartup) app.whenReady().then(() => {
       onWheel: (fn) => { uIOhook.on('wheel', fn) },
       onAttach: (fn) => { poeWindow!.onAttach(() => { fn() }) },
       onDetach: (fn) => { poeWindow!.onDetach(fn) },
-      tap: (key) => { uIOhook.keyTap(UiohookKey[key]) }
+      tap: (key) => { keyTap(key) }
     })
     : undefined
   app.on('will-quit', () => { stashScroll?.dispose() })
@@ -1477,6 +1508,7 @@ if (!skipStartup) app.whenReady().then(() => {
   // window:沒有綁定,game 跟著 renderer 走,不重啟。
   // 瀏覽器預覽送來的 host-config 一律不重新啟動(只回 needsRestart);Electron 視窗隨後套用同一份設定時也不重啟(`deferredByPreview`)。
   let hostCfg: HostConfigForMain | null = null
+  const openTradeWindow = createTradeWindow({ lang: () => toastLang(hostCfg?.uiLanguage), denyNewWindows: wc => { denyNewWindows(wc, '驗證視窗新視窗') } })
   /** 只由 Electron 視窗的 host-config 更新(overlayMode 變更判斷用;預覽端的不算)。 */
   let electronCfg: HostConfigForMain | null = null
   let bound: { game: GameId, title: string } | null = null
@@ -1567,7 +1599,7 @@ if (!skipStartup) app.whenReady().then(() => {
   let ocrStartupChecked = false
   let ocrFailedPending = false
   function checkOcrAtStartup (cfg: HostConfigForMain): void {
-    if (ocrStartupChecked || process.platform !== 'win32' || PREVIEW_ON_START || cfg.startupToast === false || !needsOcr(cfg, windowMode)) return
+    if (ocrStartupChecked || process.platform === 'darwin' || PREVIEW_ON_START || cfg.startupToast === false || !needsOcr(cfg, windowMode)) return
     ocrStartupChecked = true
     setTimeout(() => {
       void winOcr.available().then((r) => {
@@ -1587,7 +1619,7 @@ if (!skipStartup) app.whenReady().then(() => {
   async function notifyOcrFailed (): Promise<void> {
     const r = await winOcr.available({ fresh: true })
     if (r.ok) return
-    presentToast(ocrFailedToastMessage(toastLang(hostCfg?.uiLanguage)), gameToastArea())
+    presentToast(ocrFailedToastMessage(toastLang(hostCfg?.uiLanguage), r.reason), gameToastArea())
   }
 
   // 第 16 步:遊戲視窗從「不在」變成「附著到」→ 再顯示一次「已在背景執行」(startup-toast.ts `shouldShowGameAttachToast`)
@@ -1676,10 +1708,11 @@ if (!skipStartup) app.whenReady().then(() => {
   /** 執行中遊戲程式的路徑;遊戲附著時重找。先找視窗標題 = overlay 綁定標題的程式,找不到才依程式名 + 資料夾名分代 */
   let gameExes: string[] | null = null
   const findGameExes = (cfg: HostConfigForMain): string[] => {
-    if (process.platform !== 'win32') return []
+    if (process.platform === 'darwin') return []
     try {
       const title = windowTitleFor(cfg, cfg.game)
-      const found = findGameExePaths(title, n => /^PathOfExile/i.test(n))
+      const isGame = (n: string): boolean => /^PathOfExile/i.test(n)
+      const found = process.platform === 'linux' ? { byTitle: false, paths: gameExePaths(isGame) } : findGameExePaths(title, isGame)
       return found.byTitle ? found.paths : found.paths.filter(p => /Path of Exile 2/i.test(p) === (cfg.game === 'poe2'))
     } catch (e) {
       console.warn('[main] 找不到遊戲程式路徑', (e as Error).message)
@@ -1710,7 +1743,7 @@ if (!skipStartup) app.whenReady().then(() => {
         return
       }
       if (refreshExes || gameExes == null) gameExes = await findGameExes(cfg)
-      const target = resolveClientLogPath({ manual: cfg.clientLogPath ?? '', processExes: gameExes, exists: p => fsSync.existsSync(p), defaults: DEFAULT_CLIENT_LOGS[cfg.game] })
+      const target = resolveClientLogPath({ manual: cfg.clientLogPath ?? '', processExes: gameExes, exists: p => fsSync.existsSync(p), defaults: process.platform === 'linux' ? clientLogs(os.homedir(), cfg.game) : DEFAULT_CLIENT_LOGS[cfg.game] })
       if (!target && clientLogStatus.reason !== 'not-found') console.log('[speedrun] 找不到 Client.txt(遊戲沒開或安裝在其他位置;可在設定手動選擇)')
       await gameLog.setTarget(target, undefined, refreshExes)
       // 章節助手:換了檔案 / 遊戲剛開 → renderer 重新回讀這一輪的進度
@@ -1908,7 +1941,7 @@ if (!skipStartup) app.whenReady().then(() => {
       overlayInteractable: Boolean(overlay?.isInteractable)
     }),
     writeClipboard: (text) => clipboard.writeText(text),
-    tap: (key, mods) => { uIOhook.keyTap(UiohookKey[key], mods.map(m => UiohookKey[m])) },
+    tap: (key, mods) => { keyTap(key, mods) },
     focusGame: () => { overlay?.assertGameActive() },
     gameFocused: () => Boolean(poeWindow?.targetHasFocus),
     // macOS:overlay 有焦點時 targetHasFocus 仍是 true(regex-paste.ts 檔頭)→ 另看 overlay 視窗本身有沒有焦點
@@ -1971,6 +2004,8 @@ if (!skipStartup) app.whenReady().then(() => {
     baseUrl: filterSyncBaseFrom(process.argv, app.isPackaged),
     dataDir: path.join(app.getPath('userData'), 'filter-sync'),
     documentsDir: () => systemFolder('documents'),
+    // Linux:遊戲跑在 Proton 裡,「文件」是它自己的
+    gameDocumentsDir: game => process.platform === 'linux' ? protonDocuments(os.homedir(), game) : null,
     fetch: filterSyncFetch,
     crypt: {
       available: () => safeStorage.isEncryptionAvailable(),
@@ -2125,16 +2160,11 @@ if (!skipStartup) app.whenReady().then(() => {
     'open-external': { kind: 'invoke', fn: (_ctx, url: string) => openExternalSafe(url, 'open-external') },
     'open-captcha': {
       kind: 'invoke',
-      // 只給「開啟驗證視窗」(Cloudflare cookie 要進 Electron session 才對 http-fetch 有用;沒有登入狀態)。
+      // 只給「開啟驗證視窗」:Cloudflare 驗證與交易站登入的 cookie 要進 Electron session 才對 http-fetch 有用。
       // 預覽端也開 Electron 視窗。一般「看交易站」請用 open-external(renderer 的 trade-site.ts)。
       fn: (_ctx, url: string) => {
         if (!isExternalWebUrl(url)) throw new Error('open-captcha: only http(s) URLs are allowed')
-        if (captchaWin && !captchaWin.isDestroyed()) { captchaWin.focus(); void captchaWin.loadURL(url); return }
-        captchaWin = new BrowserWindow({ width: 1000, height: 760, title: 'ExileAppraiser — trade site', autoHideMenuBar: true })
-        captchaWin.on('closed', () => { captchaWin = null })
-        // 驗證視窗裡交易站開的新視窗(物品連結、登入…)也不在 Electron 裡開
-        denyNewWindows(captchaWin.webContents, '驗證視窗新視窗')
-        void captchaWin.loadURL(url)
+        openTradeWindow(url)
       }
     },
     'window-hide': {
@@ -2258,7 +2288,14 @@ if (!skipStartup) app.whenReady().then(() => {
       kind: 'send',
       preview: false,
       fn: (_ctx, on: unknown) => {
-        if (gamepad) gamepad.record(on === true)
+        if (gamepad) {
+          endRecord()
+          if (on === true) {
+            overlay?.holdGameFocus(true)
+            recordEsc?.register('Escape', () => { console.log('[gamepad] 錄製中收到鍵盤 Esc(手把的 ○ / B 可能被 Steam 換成鍵盤),不處理') })
+          }
+          gamepad.record(on === true)
+        }
         else if (on === true) send('gamepad-record', { live: '', done: true, unavailable: true })
       }
     },
@@ -2284,7 +2321,10 @@ if (!skipStartup) app.whenReady().then(() => {
           defaultPath: path.join(systemFolder('desktop'), `exile-appraiser-log-${dateStamp(now)}-${timeStamp(now).slice(0, 8).replace(/:/g, '')}.txt`),
           filters: [{ name: 'Text', extensions: ['txt'] }]
         }
-        const res = win && !win.isDestroyed() ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
+        // 遊戲模式看不到存檔對話框 → 直接存到桌面
+        const res = isGamescope()
+          ? { canceled: false, filePath: opts.defaultPath }
+          : win && !win.isDestroyed() ? await dialog.showSaveDialog(win, opts) : await dialog.showSaveDialog(opts)
         if (res.canceled || !res.filePath) return null
         await logWriter.idle() // 剛記的幾行也寫進檔案再讀
         const dir = LOG_DIR()
@@ -2295,16 +2335,18 @@ if (!skipStartup) app.whenReady().then(() => {
         }
         // 記錄檔寫不進去時(磁碟滿 / 被鎖)退回記憶體裡最近的行
         if (!parts.length) parts.push(`----- 記憶體內最近 ${appLog.snapshot().entries.length} 行 -----\n${appLog.snapshot().entries.map(formatLogEntry).join('\n')}`)
+        if (process.platform === 'linux') parts.unshift(launchOutput(dir))
         const header = [
           `匯出時間 ${dateStamp(now)} ${timeStamp(now)}`,
-          `版本 ${app.getVersion()}${app.isPackaged ? '' : '(開發版)'}、Electron ${process.versions.electron}、Windows ${os.release()} ${process.arch}、語系 ${app.getLocale()}`,
+          `版本 ${app.getVersion()}${app.isPackaged ? '' : '(開發版)'}、Electron ${process.versions.electron}、${process.platform === 'linux' ? 'Linux' : 'Windows'} ${os.release()} ${process.arch}、語系 ${app.getLocale()}`,
           `視窗模式 ${windowMode}、遊戲視窗 ${poeWindow ? (poeWindow.isActive ? '在前景' : '不在前景') : '未附著'}`,
+          ...(process.platform === 'linux' ? statusReport() : []),
           ...(Array.isArray(summary) ? summary.filter((s): s is string => typeof s === 'string').slice(0, 60).map(s => s.slice(0, 400)) : [])
         ]
         // 記錄裡的路徑含 Windows 使用者名稱 → 換成 %USERPROFILE%
-        await fs.writeFile(res.filePath, maskHomeDir(buildLogExport(header, parts.join('\n')), os.homedir()), 'utf8')
+        await fs.writeFile(res.filePath, maskHomeDir(buildLogExport(header, parts.join('\n')), os.homedir(), process.platform === 'linux' ? '~' : undefined), 'utf8')
         console.log(`[log] 已匯出記錄檔 ${path.basename(res.filePath)}(${names.length} 個檔)`)
-        shell.showItemInFolder(res.filePath)
+        if (!isGamescope()) shell.showItemInFolder(res.filePath)
         return res.filePath
       }
     },
@@ -2322,7 +2364,7 @@ if (!skipStartup) app.whenReady().then(() => {
       kind: 'invoke',
       preview: false,
       fn: () => {
-        const r = createDesktopShortcut({
+        const r = process.platform === 'linux' ? createLinuxShortcut(appFile, systemFolder('desktop'), app.getPath('userData'), iconPath()) : createDesktopShortcut({
           isPackaged: app.isPackaged,
           env: process.env,
           execPath: process.execPath,

@@ -14,6 +14,7 @@
  * 協定:送出 `ready` 與 `parseGamepadLine` 的各種行;收 `1`(開始輪詢,馬上回報目前組合)/ `0`(停止)。
  * 純邏輯(按鍵名稱 ↔ 遮罩、組合觸發判斷、輪詢器狀態機)有測試 `main/test/gamepad.test.ts`(假行程 + 假時鐘)。
  */
+import { note } from './linux/status'
 import { START_TIMEOUT_MS, IDLE_EXIT_MS, MAX_FAILURES, type CtrlProc } from './ctrl-watch'
 
 /** 沒有綁任何手把熱鍵、只因為開過介面才啟動的行程,多久沒用就關 */
@@ -89,10 +90,12 @@ export type GamepadLine =
   | { type: 'open', id: number, kind: string, bluetooth: boolean }
   | { type: 'gone', id: number }
   | { type: 'error', kind: string }
+  | { type: 'status', state: 'ok' | 'fail' | 'wait', text: string }
 
 /**
  * stdout 一行 → 事件:`ready`、`x<XInput 遮罩>`、`h<裝置> <按鍵兩個位元組>`(Sony 手把)、
- * `o<裝置> <ds4|dualsense>` 開啟、`g<裝置>` 拔掉 / 關閉、`e<ds4|dualsense>` 開不了(被別的程式獨占)
+ * `o<裝置> <ds4|dualsense>` 開啟、`g<裝置>` 拔掉 / 關閉、`e<ds4|dualsense>` 開不了(被別的程式獨占)、
+ * `l<ok|fail|wait> <文字>` Linux 的手把狀態
  */
 export function parseGamepadLine (line: string): GamepadLine | null {
   const s = line.trim()
@@ -105,6 +108,8 @@ export function parseGamepadLine (line: string): GamepadLine | null {
   if (m) return { type: 'open', id: Number(m[1]), kind: m[2], bluetooth: m[3] === 'bt' }
   m = /^g(\d+)$/.exec(s)
   if (m) return { type: 'gone', id: Number(m[1]) }
+  m = /^l(ok|fail|wait) (.+)$/.exec(s)
+  if (m) return { type: 'status', state: m[1] as 'ok' | 'fail' | 'wait', text: m[2] }
   m = /^e(\w+)$/.exec(s)
   return m ? { type: 'error', kind: m[1] } : null
 }
@@ -215,6 +220,7 @@ export class GamepadWatcher {
   private proc: CtrlProc | null = null
   private ready = false
   private wanted = false
+  private grab = false
   private failures = 0
   private _state: GamepadState = 'idle'
   private startTimer: unknown = null
@@ -234,7 +240,7 @@ export class GamepadWatcher {
     this.setTimer = deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms))
     this.clearTimer = deps.clearTimer ?? ((t) => { clearTimeout(t as ReturnType<typeof setTimeout>) })
     this.log = deps.log ?? ((m) => { console.log(m) })
-    if ((deps.platform ?? process.platform) !== 'win32') this.fail('不是 Windows')
+    if (!['win32', 'linux'].includes(deps.platform ?? process.platform)) this.fail('這個系統不支援')
   }
 
   get state (): GamepadState { return this._state }
@@ -257,6 +263,12 @@ export class GamepadWatcher {
       this.cancel('idle')
       this.idleTimer = this.setTimer(() => { this.idleTimer = null; this.stop('閒置') }, idleMs)
     }
+  }
+
+  /** 操作介面時不讓遊戲收到手把(只有 Linux 需要;linux/evdev.ts) */
+  setGrab (on: boolean): void {
+    this.grab = on
+    if (this.ready) this.proc?.write(on ? 'g1' : 'g0')
   }
 
   dispose (): void {
@@ -284,7 +296,10 @@ export class GamepadWatcher {
         this.cancel('start')
         this._state = 'ready'
         this.log('[gamepad] 手把輪詢器就緒')
+        if (this.grab) p.write('g1')
         if (this.wanted) p.write('1')
+      } else if (ev?.type === 'status') {
+        note('手把', ev.state, ev.text)
       } else if (!this.wanted || !ev) {
         // 不需要期間收到的行不回報
       } else if (ev.type === 'xinput') {
@@ -344,6 +359,7 @@ export class GamepadWatcher {
 
   private fail (reason: string): void {
     this.log(`[gamepad] 無法讀取手把(${reason}),手把按鍵不會觸發;鍵盤熱鍵照常`)
+    note('手把', 'fail', `輪詢器無法執行:${reason}`)
     this.cancel('start'); this.cancel('idle')
     if (this.proc) { const p = this.proc; this.proc = null; p.kill() }
     this._state = 'unavailable'
@@ -379,7 +395,8 @@ export class GamepadHotkeys {
   private gameActive = false
   private uiActive = false
   private backArmed = false
-  private recording: { best: number, sony: boolean } | null = null
+  /** `seen` = 錄製期間收到幾次手把變化(記錄用:分得出「沒收到按鍵」和「收到了但沒錄成」) */
+  private recording: { best: number, sony: boolean, seen: number } | null = null
   private recordTimer: unknown = null
   private prev = 0
 
@@ -388,6 +405,8 @@ export class GamepadHotkeys {
     onAction: (action: GamepadAction) => void
     /** 錄製中目前的組合(`done` = 錄好了) */
     onRecord: (e: { live: string, done: boolean, unavailable?: boolean, sony?: boolean }) => void
+    /** 錄製逾時(記錄用) */
+    onRecordTimeout?: () => void
     /** 介面操控:目前的手把狀態(按鍵 + 搖桿方向;變了才呼叫,離開時送 0) */
     onNav?: (mask: number) => void
     /** 介面操控:○ / B 剛按下 */
@@ -425,12 +444,13 @@ export class GamepadHotkeys {
   record (on: boolean): void {
     this.stopRecordTimer()
     if (!on) { this.recording = null; this.sync(); return }
+    console.log(`[gamepad] 開始錄製(輪詢器 ${this.deps.watcher.state})`)
     if (this.deps.watcher.state === 'unavailable') { this.deps.onRecord({ live: '', done: true, unavailable: true }); return }
     // 錄製期間不轉送遮罩:先告訴畫面「全放開」,否則用手把按「錄製」的那個鍵會一直算按著
     if (this.uiActive) this.deps.onNav?.(0)
-    this.recording = { best: 0, sony: false }
+    this.recording = { best: 0, sony: false, seen: 0 }
     const set = this.deps.setTimer ?? ((fn, ms) => setTimeout(fn, ms))
-    this.recordTimer = set(() => { this.recordTimer = null; this.recording = null; this.deps.onRecord({ live: '', done: true }); this.sync() }, 15_000)
+    this.recordTimer = set(() => { this.recordTimer = null; console.log(`[gamepad] 錄製逾時,期間收到 ${this.recording?.seen ?? 0} 次手把變化`); this.recording = null; this.deps.onRecordTimeout?.(); this.deps.onRecord({ live: '', done: true }); this.sync() }, 15_000)
     this.sync()
   }
 
@@ -449,6 +469,7 @@ export class GamepadHotkeys {
     const prev = this.prev
     this.prev = mask
     if (this.recording) {
+      this.recording.seen++
       // 錄製開始前就按著的鍵先放開才算(避免把剛才按的鍵錄進去);搖桿方向不算
       if ((mask & BUTTON_BITS) === (prev & BUTTON_BITS) && mask !== 0) return
       if (!this.recording.best && (prev & BUTTON_BITS) && (mask & BUTTON_BITS)) return
@@ -456,7 +477,7 @@ export class GamepadHotkeys {
       const r = recordStep(this.recording, mask)
       if (this.recording.best !== before) this.recording.sony = sony
       this.deps.onRecord({ live: r.live, done: r.done != null, sony: this.recording.sony })
-      if (r.done != null) { this.stopRecordTimer(); this.recording = null; this.sync() }
+      if (r.done != null) { console.log(`[gamepad] 錄到 ${r.done}`); this.stopRecordTimer(); this.recording = null; this.sync() }
       return
     }
     if (this.uiActive) {

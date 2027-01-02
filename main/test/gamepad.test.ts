@@ -54,6 +54,7 @@ describe('按鍵名稱與組合', () => {
     expect(parseGamepadLine('o1 ds4 usb')).toEqual({ type: 'open', id: 1, kind: 'ds4', bluetooth: false })
     expect(parseGamepadLine('g2')).toEqual({ type: 'gone', id: 2 })
     expect(parseGamepadLine('eds4')).toEqual({ type: 'error', kind: 'ds4' })
+    expect(parseGamepadLine('lfail 開不了 X EACCES')).toEqual({ type: 'status', state: 'fail', text: '開不了 X EACCES' })
     expect(parseGamepadLine('#< CLIXML')).toBeNull()
   })
   it('只讀手把,不裝掛鉤、不送輸入、不寫裝置;共用開啟不獨占', () => {
@@ -213,7 +214,7 @@ describe('介面操控(overlay 可互動)', () => {
   })
   it('main:overlay 可互動狀態接到手把(保留原本的閒置隱藏通知)、○ = 回遊戲', () => {
     const main = readFileSync(new URL('../src/main.ts', import.meta.url), 'utf8')
-    expect(main).toMatch(/overlay\.onInteractableChange = \(v\) => \{ prevInteractable\?\.\(v\); gamepad\.setUiActive\(v\) \}/)
+    expect(main).toMatch(/overlay\.onInteractableChange = \(v\) => \{ prevInteractable\?\.\(v\); if \(!v\) recordEsc\?\.unregisterAll\(\); gamepad\.setUiActive\(v\); if \(process\.platform === 'linux'\) gamepadWatcher\?\.setGrab\(v\) \}/)
     expect(main).toContain("onBack: () => { console.log('[gamepad] ○ / B → 回遊戲'); overlay?.assertGameActive() }")
   })
 })
@@ -378,7 +379,7 @@ describe('手把叫出 overlay 不改點擊穿透(PoE2 切回鍵盤介面,使用
   it('OverlayWindow:mouse: false 只拿焦點、不呼叫 activateOverlay / setIgnoreMouseEvents', () => {
     const src = readFileSync(new URL('../src/windowing/OverlayWindow.ts', import.meta.url), 'utf8')
     const body = src.slice(src.indexOf('assertOverlayActive = (opts?: { mouse?: boolean })'), src.indexOf('assertGameActive = () =>'))
-    const branch = body.slice(body.indexOf("if (opts?.mouse === false"), body.indexOf('} else {')).split('\n').filter(l => !l.trim().startsWith('//')).join('\n')
+    const branch = body.slice(body.indexOf("if (opts?.mouse === false"), body.indexOf('} else if')).split('\n').filter(l => !l.trim().startsWith('//')).join('\n')
     expect(branch).toContain('this.window.focus()')
     expect(branch).toContain("focusNext = 'overlay'")
     expect(branch).not.toContain('setIgnoreMouseEvents')
